@@ -75,6 +75,7 @@ import {
 	latestFoldState,
 	loadConfig,
 	lookupTable,
+	matchKeyLine,
 	narrativeBudget,
 	PIN_ENTRY,
 	type PinEntryData,
@@ -876,15 +877,20 @@ export default function protokoll(pi: ExtensionAPI) {
 		}
 	}
 
-	function toEntry(turn: Turn, text: string): ProtocolEntryData | undefined {
+	/**
+	 * The protocol in a reply to one of the extension's own protocol requests: the tagged block, or –
+	 * since the model was asked for nothing else and sometimes drops the tags – a bare reply whose
+	 * first line is already a protocol key. Prose is never read as a protocol.
+	 */
+	function protocolText(text: string): string | undefined {
 		const { body } = extractBlock(text, config.tag);
-		// without a block only a bare reply that already starts with protocol keys is used, never prose
-		const usable =
-			body !== undefined
-				? body
-				: /^[ \t]*[-*•]?[ \t]*[A-Za-z]+[ \t]*:/.test(text.trim().split(/\r?\n/)[0] ?? "")
-					? text
-					: undefined;
+		if (body !== undefined) return body;
+		const first = text.split(/\r?\n/).find((l) => l.trim()) ?? "";
+		return matchKeyLine(first) ? text : undefined;
+	}
+
+	function toEntry(turn: Turn, text: string): ProtocolEntryData | undefined {
+		const usable = protocolText(text);
 		if (usable === undefined) return undefined;
 		const fields = parseBlock(usable);
 		if (!fields || (fields.result.length === 0 && fields.decision.length === 0)) return undefined;
@@ -1006,11 +1012,16 @@ export default function protokoll(pi: ExtensionAPI) {
 				return { ...base, source: "missing" };
 			}
 			const text = reply.text ?? "";
-			const { body } = extractBlock(text, config.tag);
-			const fields = parseBlock(body ?? text);
-			if (!reply.truncated && fields && (fields.result.length > 0 || fields.decision.length > 0)) {
+			const usable = protocolText(text);
+			const fields = usable === undefined ? undefined : parseBlock(usable);
+			if (
+				!reply.truncated &&
+				usable !== undefined &&
+				fields &&
+				(fields.result.length > 0 || fields.decision.length > 0)
+			) {
 				bar.finish(step, true);
-				return { ...base, source: "followup", fields, raw: body ?? text };
+				return { ...base, source: "followup", fields, raw: usable };
 			}
 			const reason = failureReason(reply, signal);
 			// the model ignored the request: write the block from the transcript right away

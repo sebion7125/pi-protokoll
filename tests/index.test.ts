@@ -320,6 +320,25 @@ describe("protokoll extension", () => {
 		expect(req.options.onPayload).toBeUndefined();
 	});
 
+	it("takes a bare follow-up reply that starts with a key, in any spelling", async () => {
+		h = harness(["result| answered later\nopen| none"]);
+		await h.fire("session_start", { reason: "startup" });
+		const { draft } = await h.turn("q", "An answer without block.");
+		expect(draft?.source).toBe("followup");
+		expect(draft?.fields?.result).toEqual(["answered later"]);
+	});
+
+	it("does not read a follow-up reply that opens with prose as a protocol", async () => {
+		h = harness([
+			"Sure, here it is.\nresult: answered later",
+			"<protocol>\nresult: from the transcript\n</protocol>",
+		]);
+		await h.fire("session_start", { reason: "startup" });
+		const { draft } = await h.turn("q", "An answer without block.");
+		expect(draft?.source).toBe("backfill");
+		expect(draft?.fields?.result).toEqual(["from the transcript"]);
+	});
+
 	it("records a missing protocol when the follow-up fails too", async () => {
 		h = harness(["no idea"]);
 		await h.fire("session_start", { reason: "startup" });
