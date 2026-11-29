@@ -403,6 +403,10 @@ function readLenientKeyLine(line: string, maxLevel: KeyLevel): KeyLine | undefin
 	return { key, value, level, spelling, separator: true };
 }
 
+/**
+ * A block as readBlock read it. `level`, `spelling` and `example` are what the stored protocol entry
+ * keeps as `lenient` (ProtocolEntryData.lenient) when the level is above 0.
+ */
 export interface ReadBlock {
 	fields: ProtocolFields;
 	/** level the block was read at (0 = as documented) */
@@ -634,6 +638,22 @@ export function codeRanges(text: string): Array<[number, number]> {
 	}
 	const span = /`[^`\n]+`/g;
 	for (let m = span.exec(text); m; m = span.exec(text)) ranges.push([m.index, m.index + m[0].length]);
+	// the other two ways Markdown quotes: blockquote lines ("> …") and indented code blocks (lines
+	// with four spaces or a tab after a blank line or the start, outside fences)
+	let pos = 0;
+	let previousBlank = true;
+	let inIndented = false;
+	for (const line of text.split("\n")) {
+		const start = pos;
+		const end = pos + line.length;
+		pos = end + 1;
+		const fenced = insideRanges(ranges, start);
+		const blank = line.trim() === "";
+		if (!fenced && /^ {0,3}>/.test(line)) ranges.push([start, end]);
+		inIndented = !fenced && !blank && /^(?: {4}|\t)/.test(line) && (inIndented || previousBlank);
+		if (inIndented) ranges.push([start, end]);
+		previousBlank = blank;
+	}
 	return ranges;
 }
 
@@ -739,8 +759,9 @@ export function hideBlocks(original: string, tag: string, streaming: boolean): s
 	let out = "";
 	let from = 0;
 	for (let m = full.exec(markdown); m; m = full.exec(markdown)) {
-		if (insideRanges(ranges, m.index)) continue;
-		out += markdown.slice(from, m.index) + "\n";
+		// the match starts with the whitespace before the tag; the tag itself decides whether it is quoted
+		if (insideRanges(ranges, m.index + m[0].indexOf("<"))) continue;
+		out += `${markdown.slice(from, m.index)}\n`;
 		from = m.index + m[0].length;
 	}
 	out += markdown.slice(from);

@@ -17,7 +17,6 @@ import {
 	RECALL_VERDICTS,
 	type RecallAnswer,
 	type RecallVerdict,
-	similarity,
 	type Turn,
 	turnUserText,
 } from "./core.ts";

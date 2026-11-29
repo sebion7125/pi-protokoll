@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.9.14 – 2026-11-29
 
 - **Protocol keys are read tolerantly, but in steps** (#4). A block is read with the separators of its most regular key line and never with riskier ones: (0) `key: value` as documented; (1) the same separator in other dress – full-width `：`, `**Result:**`, `"result": …`, `## Open items`, numbered lists, multi-word names (`open items`, `files changed`), escaped forms (`\*\*Result:\*\*`, `&#124;`); (2) `|`, `->`, `=>`; (3) `=` and ` - ` only as a last resort. Dress (1) is always allowed. So a block with one documented line is read without `|`, `=` or ` - `, and `index = 0` or `files - see above` in a value stay values; a block written only with `|` gets `|` but not `=`. Escaped forms are tried only when the line as written has no key, so backslashes in values stay. A block on one line with literal `\n` is split there when the pieces start with keys. A known key is always required. Reported for `result| …` blocks, which were neither stored nor removed from the answer.
 - **Lenient reads are recorded.** A protocol read at level 1–3 carries `lenient` (level, spelling, first deviating line); the first one per session is reported as info, and `/protokoll stats` counts them per spelling with an example – format drift becomes visible without a message every turn.
 - **A block whose keys cannot be read is still removed from the stored answer** (with `strip`, the default). The TUI already hid it, but the session file, RPC, print and JSON output kept it raw, so a bridge reading the final message posted it. The turn then counts as without a protocol and the follow-up asks for it again. The first such block per session is reported with its first line, so format drift is visible from inside Pi.
+- A protocol block quoted as an indented code block (four spaces or a tab after a blank line) or inside a blockquote (`> …`) counts as quoted, like a fenced one: it is neither stored nor hidden. Before, only fences and inline code protected an example (reported in the review of #4).
 - Keys are only read inside a `<protocol>` block. The one exception, as before, is a reply to the extension's own protocol request (follow-up, transcript) that dropped the tags: it counts only when its first line is already a key. The follow-up used to read any untagged reply; it now uses the same rule as the transcript path.
 
 ## 0.9.13 – 2026-11-28

@@ -382,7 +382,47 @@ describe("tolerant blocks", () => {
 	});
 });
 
+describe("blocks quoted as indented code or blockquote", () => {
+	const block = "<protocol>\nresult: example\n</protocol>";
+	it("leaves an example indented as code alone", () => {
+		const text = `The format:\n\n${block.replace(/^/gm, "    ")}\n\nThat is all.`;
+		expect(extractBlock(text, "protocol")).toEqual({ body: undefined, rest: text });
+		expect(hideBlocks(text, "protocol", false)).toBe(text);
+	});
+	it("leaves an example in a blockquote alone", () => {
+		const text = `The format:\n\n${block.replace(/^/gm, "> ")}\n\nThat is all.`;
+		expect(extractBlock(text, "protocol")).toEqual({ body: undefined, rest: text });
+		expect(hideBlocks(text, "protocol", false)).toBe(text);
+	});
+	it("still takes the real block after a quoted example", () => {
+		const text = `Example:\n\n${block.replace(/^/gm, "> ")}\n\nDone.\n<protocol>\nresult: real\n</protocol>`;
+		const r = extractBlock(text, "protocol");
+		expect(r.body).toBe("result: real");
+		expect(r.rest).toContain("> result: example");
+	});
+	it("does not take indented lines without a blank line before them for code", () => {
+		const r = extractBlock("Done.\n    <protocol>\n    result: x\n    </protocol>", "protocol");
+		expect(r.body).toBe("result: x");
+	});
+});
+
 describe("hasProtocolKeys", () => {
+	it("decides storing vs. stripping in message_end, so it must agree with readBlock", () => {
+		for (const t of [
+			"result| x",
+			"result -> x",
+			"**Result:** x",
+			"result = x",
+			"## Open items\n- a",
+			"result\\| x",
+		]) {
+			expect(hasProtocolKeys(t), t).toBe(true);
+			expect(readBlock(t)?.level, t).toBeGreaterThan(0);
+		}
+		for (const t of ["result", "the result: x", "Result of the test = 5", "result> x"]) {
+			expect(hasProtocolKeys(t), t).toBe(false);
+		}
+	});
 	it("recognises protocol keys and their aliases", () => {
 		expect(hasProtocolKeys("result: x")).toBe(true);
 		expect(hasProtocolKeys("- summary: x")).toBe(true);
