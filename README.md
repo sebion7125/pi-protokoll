@@ -41,21 +41,28 @@ Messages you send while the model is working belong to the running turn. Answers
 delivers as a `custom_message` (the user's own input through a package, such as pi-web's `ask_user`)
 start the turn that works with them, and their text is kept verbatim with `keepUserMessages`.
 
-1. **System prompt.** A fixed section asks the model to end every final answer with a
-   `<protocol>` block: `result`, `decision`, `files`, `open`, `rule`, `revoke`, `index`, `tags`.
-   The text never changes, so the server's prefix cache stays valid. It also states once what the
-   model can and cannot know about the length of a session (see *Known limits*).
-2. **Answer done.** The block is cut out of the answer and stored as a session entry, shown
-   collapsed (`▸ protocol turn 7: …`). A block written early keeps the text after it in the answer;
-   a tag quoted inside code or inside a sentence is left alone. The extension numbers the turns,
-   not the model.
-3. **Block missing.** The extension asks once more with the unchanged context plus a short
-   instruction. The prompt starts like the one just run, so a prefix cache only reads the new
-   tokens. Only the block is kept, not the exchange. If the model ignores the request, the block is written
-   from the turn's transcript right away.
-4. **Turn interrupted** (Esc, error, output limit). Before your next message goes out, the
-   protocol of the interrupted turn is written: what was done, what is still open. Tool calls
-   the model makes out of habit are answered with "tools unavailable" and not executed. If
+1. **Answer done.** By default (`inline: false`) the model never sees anything about the protocol
+   while it works. After its final answer the extension sends one extra request: the unchanged chat
+   context plus one instruction carrying the format (`result`, `decision`, `files`, `open`, `rule`,
+   `revoke`, `index`, `tags`). The request starts like the one just run, so a prefix cache only reads
+   the new tokens, and it runs while you read the answer. If the model ignores it, the block is written
+   from the turn's transcript right away. Only the block is kept, not the exchange.
+2. **Or inline** (`inline: true`). A fixed section in the system prompt asks the model to end every
+   final answer with a `<protocol>` block. The text never changes, so the prefix cache stays valid. The
+   block is cut out of the answer and stored; a missing one is asked for as in step 1. This saves the
+   extra request whenever the model complies – in two long sessions with a local Qwen that was one turn in
+   eight, which is why it is no longer the default. Either way the protocol is shown collapsed
+   (`▸ protocol turn 7: …`), a tag quoted in code, a blockquote or a sentence is left alone, and the
+   extension numbers the turns, not the model. Keys are read in steps, from the documented
+   `key: value` to lenient spellings (see `/protokoll stats`).
+3. **The system prompt** states once what the model can and cannot know about the length of a session
+   (see *Known limits*).
+4. **Turn interrupted** (Esc, error, output limit). Your next message goes out right away. The
+   interrupted turn gets its protocol at the next compaction (`interruptedProtocol: "compaction"`) or at
+   the end of the next turn (`"next-turn"`), in both cases from the chat context **up to and including
+   that turn** plus one instruction, so the model sees what it saw then and nothing later. Several such
+   turns go newest first: each request is a prefix of the one before, so all of them come from the cache.
+   Tool calls the model makes out of habit are answered with "tools unavailable" and not executed. If
    that fails, a second attempt works from the turn's transcript.
 5. **Compaction.** Pi triggers it as usual. The summary has tiers, each with a hard limit:
 
@@ -198,7 +205,7 @@ The German command names of earlier versions (`zeigen`, `anheften`, `lösen`, `a
 | `tag` | `"protocol"` | name of the block |
 | `maxWords` | `250` | length guide for the block in the system prompt (changing it invalidates the prefix cache once) |
 | `strip` | `true` | remove the block from the stored answer |
-| `inline` | `true` | `true`: the system prompt asks the model to end each final answer with the block. `false`: **afterwards-only mode** – nothing about the protocol goes into the system prompt, the model never sees the format while it works; after every final answer the extension sends one extra request (the unchanged chat context plus one instruction carrying the format). Costs one request per turn, which a prefix cache answers by reading only the new tokens. Switching the mode in a running session changes the prompt once (prefix cache miss) |
+| `inline` | `false` | `false`: nothing about the protocol goes into the system prompt; after every final answer one extra request (the unchanged chat context plus one instruction carrying the format) asks for the block. Costs one request per turn, which a prefix cache answers by reading only the new tokens. `true`: the system prompt asks the model to end each final answer with the block, and a request follows only when it is missing – worth it for models that reliably comply. Switching the mode in a running session changes the prompt once (prefix cache miss). Default until 0.9.14 was `true` |
 | `followUp` | `true` | ask for a missing block right away (always on when `inline` is `false`) |
 | `followUpReasoning` | `"off"` | thinking level of requests **without** chat context (transcript backfill, state of work, index repair). Requests that repeat the chat context always use the chat's level, otherwise the prefix cache misses |
 | `consolidateReasoning` | `"low"` | thinking level of the review; comparing each rule with the later ones works much better with some thinking |
@@ -222,6 +229,7 @@ The German command names of earlier versions (`zeigen`, `anheften`, `lösen`, `a
 | `searchTool` | `true` | offer `protocol_search` |
 | `searchMaxResults` | `10` | maximum hits |
 | `backfill` | `true` | write protocols of interrupted turns |
+| `interruptedProtocol` | `"compaction"` | when an interrupted turn gets its protocol: `"compaction"` at the next compaction (the cache is rebuilt there anyway), `"next-turn"` at the end of the following turn while its answer is read. On an engine whose cache follows only the last request (llama.cpp with one slot), `"next-turn"` makes the prompt after it read the newest turn again. Until then the turn stays in the context in full and counts as "without protocol" in `/protokoll status` |
 | `backfillMaxPerCompaction` | `8` | at most this many backfills per compaction |
 | `backfillTranscriptTokens` | `12000` | transcript size per backfill (at least 2000) |
 | `backfillMaxTokens` | `4096` | output limit per backfill |

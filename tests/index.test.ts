@@ -30,7 +30,7 @@ function harness(modelAnswers: ModelAnswer[] = [], config?: Record<string, unkno
 	// the test window is tiny (10 000 tokens), so the status gets a matching budget
 	writeFileSync(
 		join(process.env.PI_CODING_AGENT_DIR, "protokoll.json"),
-		JSON.stringify({ statusMaxTokens: 1500, ...(config ?? {}) }),
+		JSON.stringify({ statusMaxTokens: 1500, inline: true, ...(config ?? {}) }),
 	);
 	const handlers = new Map<string, Handler[]>();
 	const tools = new Map<string, any>();
@@ -106,22 +106,22 @@ function harness(modelAnswers: ModelAnswer[] = [], config?: Record<string, unkno
 						.filter((e) => e.type === "context_edit" && e.replacement === null && e.targetId)
 						.map((e) => e.targetId as string),
 				);
-				return {
-					messages: entries
-						.filter((e) => !gone.has(e.id))
-						.flatMap((e) =>
-							e.type === "message"
-								? [e.message]
-								: e.type === "custom_message"
-									? [{ role: "custom", customType: e.customType, content: e.content, details: e.details }]
-									: e.type === "compaction"
-										? [
-												...(e.systemMessage ? [e.systemMessage] : []),
-												{ role: "compactionSummary", summary: e.summary ?? "" },
-											]
-										: [],
-						),
-				};
+				const projected = entries.map((e) => ({
+					sourceEntry: e,
+					messages: gone.has(e.id)
+						? []
+						: e.type === "message"
+							? [e.message]
+							: e.type === "custom_message"
+								? [{ role: "custom", customType: e.customType, content: e.content, details: e.details }]
+								: e.type === "compaction"
+									? [
+											...(e.systemMessage ? [e.systemMessage] : []),
+											{ role: "compactionSummary", summary: e.summary ?? "" },
+										]
+									: [],
+				}));
+				return { entries: projected, messages: projected.flatMap((e) => e.messages) };
 			},
 		},
 		model: { id: "m", provider: "test", contextWindow: 10_000 },
@@ -254,6 +254,13 @@ function harness(modelAnswers: ModelAnswer[] = [], config?: Record<string, unkno
 			[...branch].reverse().find((e) => e.type === "custom" && e.customType === "protokoll")?.data as
 				| ProtocolEntryData
 				| undefined,
+		/** the stored protocol of turn n (the last one written for it) */
+		protocolOf: (n: number) =>
+			[...branch]
+				.reverse()
+				.find(
+					(e) => e.type === "custom" && e.customType === "protokoll" && (e.data as ProtocolEntryData).turn === n,
+				)?.data as ProtocolEntryData | undefined,
 	};
 }
 
@@ -741,89 +748,53 @@ describe("protokoll extension", () => {
 		});
 	};
 
-	it("writes the protocol of an interrupted turn when the session continues", async () => {
-		h = harness(["<protocol>\nresult: caps raised, scene.h edited\nopen: shader blend\n</protocol>"]);
+	it("starts the next prompt without waiting for an interrupted turn's protocol (default: at compaction)", async () => {
+		h = harness(["<protocol>\nresult: next\n</protocol>"]);
 		await h.fire("session_start", { reason: "startup" });
 		await h.turn("plan it", "planned\n<protocol>result: plan</protocol>");
 		interrupted(h, "do it");
-		h.ctx.hasUI = true;
 		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
-		const req = h.requests[0];
-		expect(req.context.messages[0]).toEqual({ role: "system", content: "S" }); // same prefix as the last request
-		expect(req.context.messages.at(-1).content).toContain("interrupted");
-		const entry = h.lastProtocol();
-		expect(entry?.source).toBe("backfill");
-		expect(entry?.turn).toBe(2);
-		expect(h.widgets.some((w) => w?.some((l) => l.includes("turn 2 was interrupted")))).toBe(true);
-		expect(h.widgets.at(-1)).toBeUndefined(); // cleared
-		// nothing to do the next time
-		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
-		expect(h.requests.length).toBe(1);
+		expect(h.requests.length).toBe(0);
+		await h.turn("go on", "done\n<protocol>result: next</protocol>");
+		expect(h.requests.length).toBe(0); // still nothing: compaction writes it
 	});
 
-	it("rejects a backfill cut off by the output limit", async () => {
-		h = harness(["<protocol>\nresult: Ran PIL analysis of /tmp/q_A.ppm and /"]);
-		await h.fire("session_start", { reason: "startup" });
-		const stream = h.ctx.modelRegistry.streamSimple;
-		h.ctx.modelRegistry.streamSimple = (...args: any[]) => {
-			const s = stream(...args);
-			const result = s.result;
-			return { ...s, result: async () => ({ ...(await result()), stopReason: "length" }) };
-		};
-		interrupted(h, "do it");
-		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
-		expect(h.lastProtocol()?.source).toBe("missing");
-	});
+	describe('interruptedProtocol: "next-turn"', () => {
+		beforeEach(async () => {
+			h = harness(["<protocol>\nresult: caps raised, scene.h edited\nopen: shader blend\n</protocol>"], {
+				interruptedProtocol: "next-turn",
+			});
+			await h.fire("session_start", { reason: "startup" });
+			await h.turn("plan it", "planned\n<protocol>result: plan</protocol>");
+			interrupted(h, "do it");
+		});
 
-	it("asks only once when the backfill of an interrupted turn fails", async () => {
-		h = harness(["sorry, no block", "still no block"]);
-		await h.fire("session_start", { reason: "startup" });
-		interrupted(h, "do it");
-		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
-		expect(h.lastProtocol()?.source).toBe("missing");
-		expect(h.requests.length).toBe(2); // with the chat context, then from the transcript
-		expect(h.notes.at(-1)).toContain("the answer contained no block");
-		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
-		expect(h.requests.length).toBe(2);
-	});
+		it("writes it at the end of the next turn, with the context cut after the interrupted turn", async () => {
+			h.ctx.hasUI = true;
+			await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
+			expect(h.requests.length).toBe(0); // the next prompt does not wait
+			const t = await h.turn("go on", "continued\n<protocol>result: continued</protocol>");
+			expect(h.requests.length).toBe(1);
+			const sent = JSON.stringify(h.requests[0].context.messages);
+			expect(sent).toContain("do it");
+			expect(sent).not.toContain("go on"); // nothing later than the interrupted turn
+			expect(h.requests[0].context.messages.at(-1).content).toContain("interrupted");
+			void t;
+			const entry = h.protocolOf(2);
+			expect(entry?.source).toBe("backfill");
+			expect(entry?.fields?.result).toEqual(["caps raised, scene.h edited"]);
+		});
 
-	it("answers a misplaced tool call with 'no tools now' and asks again on the same prefix", async () => {
-		h = harness();
-		await h.fire("session_start", { reason: "startup" });
-		const replies: any[] = [
-			{
-				content: [{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "make" } }],
-				stopReason: "toolUse",
-			},
-			{ content: [{ type: "text", text: "<protocol>\nresult: batch half done\n</protocol>" }], stopReason: "stop" },
-		];
-		h.ctx.modelRegistry.streamSimple = (_m: unknown, context: any, options: any) => {
-			h.requests.push({ context, options });
-			const r = replies.shift();
-			return { result: async () => ({ role: "assistant", ...r }) };
-		};
-		interrupted(h, "process all files");
-		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
-		expect(h.requests.length).toBe(2);
-		const first = h.requests[0].context.messages;
-		const second = h.requests[1].context.messages;
-		expect(second.slice(0, first.length)).toEqual(first); // same prefix
-		const result = second.at(-1);
-		expect(result.role).toBe("toolResult");
-		expect(result.toolCallId).toBe("t1");
-		expect(result.content[0].text).toContain("not available");
-		expect(h.lastProtocol()?.fields?.result).toEqual(["batch half done"]);
-	});
-
-	it("falls back to the transcript when the request with the chat context fails", async () => {
-		h = harness(["", "<protocol>\nresult: from transcript\n</protocol>"]);
-		await h.fire("session_start", { reason: "startup" });
-		interrupted(h, "do it");
-		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
-		expect(h.requests[1].context.messages[0].content).toContain("transcript of turn 1");
-		const d = h.lastProtocol();
-		expect(d?.source).toBe("backfill");
-		expect(d?.fields?.result).toEqual(["from transcript"]);
+		it("marks a failed attempt missing and leaves it to compaction", async () => {
+			h = harness(["sorry, no block"], { interruptedProtocol: "next-turn" });
+			await h.fire("session_start", { reason: "startup" });
+			interrupted(h, "do it");
+			await h.turn("go on", "continued\n<protocol>result: continued</protocol>");
+			expect(h.protocolOf(1)?.source).toBe("missing");
+			const before = h.requests.length;
+			await h.turn("more", "more\n<protocol>result: more</protocol>");
+			expect(h.requests.length).toBe(before); // not asked again
+		});
 	});
 
 	it("leaves a finished turn alone when the session continues", async () => {
@@ -857,12 +828,13 @@ describe("protokoll extension", () => {
 		// kept: turn 4 (the last); condensed 1-3; turn 2 lacked a protocol
 		const c = r.compaction;
 		expect(c).toBeDefined();
-		expect(h.requests[0].context.messages[0].content).toContain("transcript of turn 2");
-		// without the chat context: thinking switched off in the request itself
-		const body = h.requests[0].options.onPayload({ m: 1 }, { api: "openai-completions" });
-		expect(body).toMatchObject({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } });
+		// the chat context cut after turn 2: the model sees what it saw then, nothing later
+		const sent = JSON.stringify(h.requests[0].context.messages);
+		expect(sent).toContain("q2");
+		expect(sent).not.toContain("q3");
+		expect(h.requests[0].context.messages.at(-1).content).toContain("interrupted");
 		expect(c.summary).toContain("Result: turn two from transcript");
-		expect(h.requests.length).toBe(1); // turn 4 is kept in full, it gets its protocol when the session continues
+		expect(h.requests.length).toBe(1); // turn 4 is kept in full, it gets its protocol at a later compaction
 		expect(c.summary).toContain("src/scene.h");
 		expect(h.branch.filter((e) => (e.data as ProtocolEntryData)?.source === "backfill").length).toBe(1);
 		expect(h.notes.some((n) => n.includes("1 protocols written afterwards"))).toBe(true);
@@ -870,6 +842,29 @@ describe("protokoll extension", () => {
 		expect(shown.some((l) => l.startsWith("protokoll compaction"))).toBe(true);
 		expect(shown.some((l) => l.includes("✓ turn 2: write missing protocol"))).toBe(true);
 		expect(h.widgets.at(-1)).toBeUndefined();
+	});
+
+	it("falls back to the transcript, thinking off, when the request with the cut context fails", async () => {
+		h = harness(["", "<protocol>\nresult: from transcript\n</protocol>"], { consolidate: false, keepRecentTurns: 1 });
+		await h.fire("session_start", { reason: "startup" });
+		await h.turn("q1", "a1\n<protocol>result: r1</protocol>");
+		interrupted(h, "q2");
+		await h.turn("q3", "a3\n<protocol>result: r3</protocol>");
+		const r = await h.fire("session_before_compact", {
+			preparation: {
+				firstKeptEntryId: h.branch.filter((e) => e.message?.role === "user").at(-1)!.id,
+				isSplitTurn: false,
+				tokensBefore: 9000,
+				settings: { reserveTokens: 1000 },
+			},
+			branchEntries: [...h.branch],
+			reason: "threshold",
+			signal: new AbortController().signal,
+		});
+		expect(h.requests[1].context.messages[0].content).toContain("transcript of turn 2");
+		const body = h.requests[1].options.onPayload({ m: 1 }, { api: "openai-completions" });
+		expect(body).toMatchObject({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } });
+		expect(r.compaction.summary).toContain("Result: from transcript");
 	});
 
 	it("stores what the compaction did and how long each step took", async () => {

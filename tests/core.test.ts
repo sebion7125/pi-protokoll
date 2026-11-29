@@ -1292,9 +1292,23 @@ describe("index of older turns", () => {
 	});
 
 	it("keeps the requests unchanged while the block is written inline", () => {
-		expect(followUpRequest(DEFAULT_CONFIG)).toBe(FOLLOW_UP_PROMPT("protocol"));
-		expect(interruptedRequest(DEFAULT_CONFIG)).toBe(INTERRUPTED_PROMPT("protocol"));
-		expect(progressRequest(DEFAULT_CONFIG)).toBe(PROGRESS_PROMPT("protocol"));
+		const config = { ...DEFAULT_CONFIG, inline: true };
+		expect(followUpRequest(config)).toBe(FOLLOW_UP_PROMPT("protocol"));
+		expect(interruptedRequest(config)).toBe(INTERRUPTED_PROMPT("protocol"));
+		expect(progressRequest(config)).toBe(PROGRESS_PROMPT("protocol"));
+	});
+
+	it("asks for the protocol afterwards by default and writes interrupted turns at compaction", () => {
+		expect(DEFAULT_CONFIG.inline).toBe(false);
+		expect(DEFAULT_CONFIG.interruptedProtocol).toBe("compaction");
+		const warnings: string[] = [];
+		expect(mergeConfig(DEFAULT_CONFIG, { interruptedProtocol: "next-turn" }, "f", warnings).interruptedProtocol).toBe(
+			"next-turn",
+		);
+		expect(mergeConfig(DEFAULT_CONFIG, { interruptedProtocol: "later" }, "f", warnings).interruptedProtocol).toBe(
+			"compaction",
+		);
+		expect(warnings).toHaveLength(1);
 	});
 
 	it("carries the format in the request when nothing is in the system prompt", () => {

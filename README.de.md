@@ -44,22 +44,31 @@ gehören zum laufenden Zug. Antworten, die ein Frage-Werkzeug als `custom_messag
 (eigener Input des Nutzers durch ein Paket, etwa `ask_user` von pi-web), beginnen den Zug, der
 mit ihnen arbeitet; ihr Text bleibt mit `keepUserMessages` im Wortlaut erhalten.
 
-1. **Systemprompt.** Ein fester Abschnitt bittet das Modell, jede abschließende Antwort mit
-   einem `<protocol>`-Block zu beenden: `result`, `decision`, `files`, `open`, `rule`, `revoke`,
-   `index`, `tags`. Der Text ändert sich nie, damit der Präfix-Cache des Servers gültig bleibt. Er
-   sagt einmal, was das Modell über die Länge einer Sitzung wissen kann (siehe *Bekannte Grenzen*).
-2. **Antwort fertig.** Der Block wird aus der Antwort geschnitten und als Sitzungseintrag
-   gespeichert, eingeklappt angezeigt (`▸ protocol turn 7: …`). Steht der Block früh, bleibt der
-   Text danach in der Antwort; ein in Code oder im Satz zitiertes Tag wird nicht angefasst. Die
-   Zugnummer vergibt die Erweiterung, nicht das Modell.
-3. **Block fehlt.** Einmalige Nachforderung mit unverändertem Kontext plus kurzer Anweisung.
-   Der Prompt beginnt wie der gerade gelaufene, ein Präfix-Cache liest also nur die neuen Token.
-   Gespeichert wird nur der Block, nicht der Austausch. Ignoriert das Modell die Nachforderung, wird der Block
-   sofort aus dem Transkript des Zugs geschrieben.
-4. **Zug abgebrochen** (Esc, Fehler, Ausgabelimit). Bevor deine nächste Nachricht rausgeht,
-   wird das Protokoll des abgebrochenen Zugs geschrieben: was erledigt ist, was offen bleibt.
-   Werkzeugaufrufe aus Gewohnheit werden mit „Werkzeuge nicht verfügbar“ beantwortet, nicht
-   ausgeführt. Klappt das nicht, folgt ein zweiter Versuch aus dem Transkript des Zugs.
+1. **Antwort fertig.** Standardmäßig (`inline: false`) sieht das Modell während der Arbeit nichts vom
+   Protokoll. Nach seiner abschließenden Antwort schickt die Erweiterung eine zusätzliche Anfrage: den
+   unveränderten Chatkontext plus eine Anweisung mit dem Format (`result`, `decision`, `files`, `open`,
+   `rule`, `revoke`, `index`, `tags`). Die Anfrage beginnt wie die gerade gelaufene, ein Präfix-Cache
+   liest also nur die neuen Token, und sie läuft, während du die Antwort liest. Ignoriert das Modell sie,
+   wird der Block sofort aus dem Transkript des Zugs geschrieben. Gespeichert wird nur der Block.
+2. **Oder inline** (`inline: true`). Ein fester Abschnitt im Systemprompt bittet das Modell, jede
+   abschließende Antwort mit einem `<protocol>`-Block zu beenden. Der Text ändert sich nie, damit der
+   Präfix-Cache gültig bleibt. Der Block wird aus der Antwort geschnitten und gespeichert, ein fehlender
+   wie in Schritt 1 nachgefordert. Das spart die zusätzliche Anfrage, wenn das Modell mitspielt – in zwei
+   langen Sitzungen mit einem lokalen Qwen war das jeder achte Zug, deshalb ist es nicht mehr Standard.
+   In beiden Fällen wird das Protokoll eingeklappt angezeigt (`▸ protocol turn 7: …`), ein in Code, Zitat
+   oder Satz zitiertes Tag wird nicht angefasst, und die Zugnummer vergibt die Erweiterung. Schlüssel
+   werden stufenweise gelesen, von `key: value` wie dokumentiert bis zu toleranten Schreibweisen
+   (siehe `/protokoll stats`).
+3. **Der Systemprompt** sagt einmal, was das Modell über die Länge einer Sitzung wissen kann (siehe
+   *Bekannte Grenzen*).
+4. **Zug abgebrochen** (Esc, Fehler, Ausgabelimit). Deine nächste Nachricht geht sofort raus. Der
+   abgebrochene Zug bekommt sein Protokoll beim nächsten Compacting (`interruptedProtocol:
+   "compaction"`) oder am Ende des nächsten Zugs (`"next-turn"`), jeweils aus dem Chatkontext **bis
+   einschließlich dieses Zugs** plus einer Anweisung – das Modell sieht, was es damals sah, und nichts
+   später. Mehrere solche Züge kommen vom neuesten zum ältesten dran: Jede Anfrage ist ein Präfix der
+   vorigen, alle kommen aus dem Cache. Werkzeugaufrufe aus Gewohnheit werden mit „Werkzeuge nicht
+   verfügbar“ beantwortet, nicht ausgeführt. Klappt das nicht, folgt ein zweiter Versuch aus dem
+   Transkript des Zugs.
 5. **Compacting.** Pi löst wie gewohnt aus. Die Zusammenfassung hat Stufen mit harten Grenzen:
 
    | Stufe | Inhalt | Grenze |
@@ -199,16 +208,23 @@ Alle Schlüssel mit Standardwerten und Bedeutung stehen in der Tabelle der
 [englischen README](README.md#configuration); die Werte in `protokoll.example.json` sind die
 Standardwerte.
 
-### Nur nachträglich (`inline: false`)
+### Nachträglich oder inline (`inline`)
 
-Standardmäßig bittet ein Abschnitt im Systemprompt das Modell, jede abschließende Antwort mit dem
-Protokollblock zu beenden. Manche Modelle ignorieren das, verwechseln es mit der Aufgabe oder geraten
-mit der Nachforderung durcheinander. Mit `"inline": false` kommt **nichts** über das Protokoll in den
-Systemprompt: Das Modell sieht das Format nie, während es arbeitet. Nach jeder abschließenden Antwort
-schickt die Erweiterung eine zusätzliche Anfrage – den unveränderten Chatkontext plus eine Anweisung, die
-das Format selbst enthält. Der Präfix-Cache des Servers liest dabei nur die neuen Token. Kosten: eine
-Anfrage pro Zug. Die Nachforderung (`followUp`) ist in diesem Modus immer aktiv. Ein Wechsel des Modus
-in einer laufenden Sitzung ändert den Systemprompt einmalig (Cache-Verlust einmal).
+Standardmäßig (`"inline": false`, seit 0.9.15) kommt **nichts** über das Protokoll in den Systemprompt:
+Das Modell sieht das Format nie, während es arbeitet. Nach jeder abschließenden Antwort schickt die
+Erweiterung eine zusätzliche Anfrage – den unveränderten Chatkontext plus eine Anweisung, die das Format
+selbst enthält. Der Präfix-Cache des Servers liest dabei nur die neuen Token. Kosten: eine Anfrage pro
+Zug. Mit `"inline": true` bittet ein Abschnitt im Systemprompt das Modell, jede Antwort mit dem Block zu
+beenden; nachgefordert wird nur, wenn er fehlt. Das lohnt sich für Modelle, die das zuverlässig tun.
+Ein Wechsel des Modus in einer laufenden Sitzung ändert den Systemprompt einmalig (Cache-Verlust einmal).
+
+### Abgebrochene Züge (`interruptedProtocol`)
+
+`"compaction"` (Standard): Das Protokoll eines abgebrochenen Zugs entsteht beim nächsten Compacting, wo
+der Cache ohnehin neu aufgebaut wird. `"next-turn"`: am Ende des folgenden Zugs, während dessen Antwort
+gelesen wird. Auf einer Engine, deren Cache nur der letzten Anfrage folgt (llama.cpp mit einem Slot),
+liest die Anfrage danach den neuesten Zug dann einmal neu ein. Bis dahin steht der Zug vollständig im
+Kontext und zählt in `/protokoll status` als „ohne Protokoll“.
 
 ### Ohne Zustandsbeschreibung (`stateOfWork: false`)
 

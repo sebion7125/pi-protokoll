@@ -22,7 +22,8 @@ JSON
 cat >"$TMP/agent/settings.json" <<JSON
 { "packages": ["$ROOT"], "compaction": { "enabled": true, "reserveTokens": 22000, "keepRecentTokens": 1500 } }
 JSON
-echo '{ "detailMaxTokens": 1200, "statusMaxTokens": 900, "keepRecentTurns": 1, "userMessageMaxChars": 400 }' >"$TMP/agent/protokoll.json"
+# first pass: inline mode (section in the system prompt, switching inside a session)
+echo '{ "inline": true, "detailMaxTokens": 1200, "statusMaxTokens": 900, "keepRecentTurns": 1, "userMessageMaxChars": 400 }' >"$TMP/agent/protokoll.json"
 
 run() {
 	(cd "$TMP/work" && env PI_OFFLINE=1 PI_TELEMETRY=0 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
@@ -58,4 +59,17 @@ node -e '
 		process.exit(1);
 	}
 ' "$TMP/requests.log" || exit 1
-echo "OK: Pi $("$PI" --version) – $own compaction(s) written by the extension, switch note delivered without touching the prompt"
+inline_own="$own"
+
+# second pass: the defaults (inline false) in a fresh agent directory – nothing about the protocol in
+# the prompt, every protocol from the request after the answer, compactions still written
+rm -rf "$TMP/agent/sessions" "$TMP/work"/* "$TMP/requests.log"
+echo '{ "detailMaxTokens": 1200, "statusMaxTokens": 900, "keepRecentTurns": 1, "userMessageMaxChars": 400 }' >"$TMP/agent/protokoll.json"
+run "question 1 $filler"
+for i in $(seq 2 8); do run --continue "question $i $filler"; done
+session="$(ls -t "$TMP"/agent/sessions/*/*.jsonl | head -1)"
+grep -q '"source":"followup"' "$session" || { echo "FAIL (defaults): no protocol from the request after the answer" >&2; exit 1; }
+if grep -q "session_protocol" "$TMP/requests.log"; then echo "FAIL (defaults): protocol section in the system prompt" >&2; exit 1; fi
+own="$(grep -c '"protokoll":true' "$session" || true)"
+[[ "$own" -ge 1 ]] || { echo "FAIL (defaults): no compaction written by the extension" >&2; exit 1; }
+echo "OK: Pi $("$PI" --version) – inline: $inline_own compaction(s), switch note delivered without touching the prompt; defaults: $own compaction(s), protocols asked afterwards, nothing in the prompt"

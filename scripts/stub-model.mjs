@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// Minimal OpenAI-compatible chat endpoint for scripts/e2e.sh: every answer is a fixed text with a
-// protocol block. Usage: stub-model.mjs <port> <request-log>
+// Minimal OpenAI-compatible chat endpoint for scripts/e2e.sh: a fixed answer, with a protocol block
+// only when the request asks for one (the section in the system prompt, or the extension's own
+// protocol request). Usage: stub-model.mjs <port> <request-log>
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 const [port, log] = process.argv.slice(2);
+const plain = "Done.";
 const text =
 	"Done.\n\n<protocol>\nresult: answered the test prompt\nindex: test prompt answered\ntags: e2e, stub\nopen: none\n</protocol>";
 const chunk = (delta, finish) =>
@@ -18,7 +20,8 @@ createServer((req, res) => {
 	req.on("end", () => {
 		appendFileSync(log, `${body}\n`);
 		res.writeHead(200, { "content-type": "text/event-stream" });
-		res.write(chunk({ role: "assistant", content: text }));
+		const asked = body.includes("session_protocol") || body.includes("session protocol");
+		res.write(chunk({ role: "assistant", content: asked ? text : plain }));
 		res.write(chunk({}, "stop"));
 		res.end("data: [DONE]\n\n");
 	});

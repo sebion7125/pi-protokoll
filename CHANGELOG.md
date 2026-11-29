@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`inline: false` is the default now.** Nothing about the protocol goes into the system prompt; after every final answer one extra request (the unchanged chat context plus the format) asks for the block, served from the prefix cache. In two long sessions with a local Qwen, inline blocks came in only 10–14 % of the turns (22 of 221, 20 of 139); the rest needed that request anyway, and the section in the prompt is what produced escaped, fenced and pipe-written blocks (#4). Set `"inline": true` for models that reliably comply. **If you never set `inline`, an update switches the mode:** the system prompt of a running session changes once, so the next request reads the whole context again, once.
+- **An interrupted turn no longer delays your next message.** Its protocol used to be written before the next prompt went out. New option `interruptedProtocol`: `"compaction"` (default) writes it at the next compaction, where the cache is rebuilt anyway; `"next-turn"` at the end of the following turn, while its answer is read. Both send the chat context **up to and including that turn** plus one instruction, so the model sees what it saw then and nothing later. Several such turns go newest first, so each request is a prefix of the one before and comes from the cache. At compaction this now also applies to other turns without a protocol; the transcript stays the fallback.
+
 ## 0.9.14 – 2026-11-29
 
 - `tests/answer-shapes.test.ts` (contributed by enimatek-nl): one synthetic case per answer shape a headless consumer received – pipe-written blocks, separators inside values, truncated and malformed blocks, quoted examples – driven through extraction, hiding and reading, plus invariants that extraction and hiding agree and that nothing that is not a block loses a character. 7 of its 14 cases fail on 0.9.13.

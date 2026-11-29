@@ -82,6 +82,15 @@ export interface ProtocolConfig {
 	searchMaxResults: number;
 	/** Write the protocol of an interrupted turn afterwards: when the session continues, at the latest at compaction. */
 	backfill: boolean;
+	/**
+	 * When an interrupted turn (Esc, error, output limit) gets its protocol. "compaction": at the next
+	 * compaction, where the cache is rebuilt anyway; the next prompt starts without waiting.
+	 * "next-turn": at the end of the next turn, after its own protocol, while the answer is being read.
+	 * Both send the context up to and including that turn plus one instruction, so the model sees what
+	 * it saw then and nothing later. On an engine whose cache follows only the last request (llama.cpp
+	 * with one slot), "next-turn" makes the following prompt read the newest turn again.
+	 */
+	interruptedProtocol: "compaction" | "next-turn";
 	/** At most this many turns are backfilled from their transcript in one compaction. */
 	backfillMaxPerCompaction: number;
 	/** Input size of the transcript a backfill request reads, in tokens. */
@@ -95,7 +104,7 @@ export const DEFAULT_CONFIG: ProtocolConfig = {
 	tag: "protocol",
 	maxWords: 250,
 	strip: true,
-	inline: true,
+	inline: false,
 	followUp: true,
 	followUpReasoning: "off",
 	consolidateReasoning: "low",
@@ -119,6 +128,7 @@ export const DEFAULT_CONFIG: ProtocolConfig = {
 	searchTool: true,
 	searchMaxResults: 10,
 	backfill: true,
+	interruptedProtocol: "compaction",
 	backfillMaxPerCompaction: 8,
 	backfillTranscriptTokens: 12000,
 	backfillMaxTokens: 4096,
@@ -178,6 +188,10 @@ export function mergeConfig(base: ProtocolConfig, raw: unknown, source: string, 
 		}
 		if (k === "compaction" && value !== "protocol" && value !== "default") {
 			warnings.push(`${source}: "compaction" must be "protocol" or "default" – ignored`);
+			continue;
+		}
+		if (k === "interruptedProtocol" && value !== "compaction" && value !== "next-turn") {
+			warnings.push(`${source}: "interruptedProtocol" must be "compaction" or "next-turn" – ignored`);
 			continue;
 		}
 		if (
@@ -460,6 +474,12 @@ export function readBlock(body: string): ReadBlock | undefined {
 	if (!any) return undefined;
 	// "open: none" stays in the list: it marks an explicitly empty list (see currentOpenItems)
 	return deviation ? { fields, ...deviation } : { fields, level: 0 };
+}
+
+/** A turn that ended early: its last answer was aborted, failed or hit the output limit. */
+export function stoppedEarly(turn: { entries: { message?: { role?: string; stopReason?: string } }[] }): boolean {
+	const last = [...turn.entries].reverse().find((e) => e.message?.role === "assistant")?.message;
+	return ["aborted", "error", "length"].includes(last?.stopReason ?? "");
 }
 
 export function isNoneItem(value: string): boolean {

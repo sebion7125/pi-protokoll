@@ -3,7 +3,7 @@
   "tag": "protocol",
   "maxWords": 250,
   "strip": true,
-  "inline": true,
+  "inline": false,
   "followUp": true,
   "followUpReasoning": "off",
   "consolidateReasoning": "low",
@@ -27,6 +27,7 @@
   "searchTool": true,
   "searchMaxResults": 10,
   "backfill": true,
+  "interruptedProtocol": "compaction",
   "backfillMaxPerCompaction": 8,
   "backfillTranscriptTokens": 12000,
   "backfillMaxTokens": 4096

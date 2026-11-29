@@ -141,6 +141,7 @@ import {
 	statsSummary,
 	statsTable,
 	statsTotalsLines,
+	stoppedEarly,
 	supplementPrompt,
 	switchNoteSeen,
 	systemPromptSection,
@@ -706,7 +707,6 @@ export default function protokoll(pi: ExtensionAPI) {
 			syncTool();
 		}
 		showResult(ctx, undefined);
-		if (enabled && config.backfill) await backfillOnContinue(ctx);
 
 		if (!config.inline) {
 			// afterwards-only mode: the model never reads anything about the protocol. The block is
@@ -746,53 +746,78 @@ export default function protokoll(pi: ExtensionAPI) {
 		} else delete event.systemPromptOptions.sections[SECTION_KEY];
 	});
 
-	/** The previous turn stopped early and has no protocol: ask for it before the new prompt goes out. */
-	async function backfillOnContinue(ctx: ExtensionContext) {
-		const branch = plainBranch(ctx);
-		const turns = collectTurns(branch);
-		const last = turns[turns.length - 1];
-		if (!last || !turnHasWork(last) || collectProtocols(branch).has(last.userEntryId)) return;
+	/**
+	 * interruptedProtocol "next-turn": protocols for earlier turns that stopped early, written at the
+	 * end of the following turn while its answer is read. Newest first, each with the context up to and
+	 * including that turn, so every request is a prefix of the one before and comes from the cache.
+	 * A turn whose context is gone (compacted) or whose request fails is left to the next compaction.
+	 */
+	async function backfillInterrupted(
+		ctx: ExtensionContext,
+		turns: Turn[],
+		current: Turn,
+		stored: Map<string, ProtocolEntryData>,
+		drafts: ProtocolEntryData[],
+	): Promise<ProtocolEntryData[]> {
+		const out: ProtocolEntryData[] = [];
+		const candidates = turns
+			.filter(
+				(t) =>
+					t.userEntryId !== current.userEntryId &&
+					!stored.has(t.userEntryId) &&
+					!drafts.some((d) => d.userEntryId === t.userEntryId) &&
+					turnHasWork(t) &&
+					stoppedEarly(t),
+			)
+			.sort((x, y) => y.number - x.number)
+			.slice(0, config.backfillMaxPerCompaction);
+		if (!candidates.length) return out;
 		const bar = new Progress(ctx, "protokoll");
-		const step = bar.add(`turn ${last.number} was interrupted – writing its protocol`);
 		try {
-			let data = await backfillByPrefix(
-				ctx,
-				last,
-				interruptedRequest(config),
-				AbortSignal.timeout(config.followUpTimeoutMs),
-				{ bar, step },
-			);
-			const first = data ? "" : lastFailure;
-			if (!data) {
-				// second chance without the chat context: no tools to call, thinking off, bounded input
-				step.label = `turn ${last.number}: protocol from the transcript (${first})`;
-				data = await backfillByTranscript(ctx, last, AbortSignal.timeout(config.followUpTimeoutMs), { bar, step });
-			}
-			if (data) {
-				pi.appendEntry<ProtocolEntryData>(PROTOCOL_ENTRY, data);
-				bar.finish(step, true);
-			} else {
-				// marked so that the next prompt does not ask again; compaction retries from the transcript
-				pi.appendEntry<ProtocolEntryData>(PROTOCOL_ENTRY, {
-					version: 1,
-					userEntryId: last.userEntryId,
-					turn: last.number,
-					source: "missing",
-				});
-				bar.finish(step, false, "no block – retried at the next compaction");
-				ctx.ui.notify(
-					`protokoll: turn ${last.number} has no protocol (${first}; transcript: ${lastFailure}) – next attempt at compaction`,
-					"warning",
+			for (const turn of candidates) {
+				const step = bar.add(`turn ${turn.number} was interrupted – writing its protocol`);
+				const data = await backfillByPrefix(
+					ctx,
+					turn,
+					interruptedRequest(config),
+					AbortSignal.timeout(config.followUpTimeoutMs),
+					{ bar, step },
+					turn,
 				);
+				if (data) {
+					out.push(data);
+					bar.finish(step, true);
+				} else {
+					// marked so that later turns do not ask again; compaction retries it
+					out.push({ version: 1, userEntryId: turn.userEntryId, turn: turn.number, source: "missing" });
+					bar.finish(step, false, `${lastFailure} – retried at the next compaction`);
+				}
 			}
 		} finally {
 			bar.close();
 		}
+		return out;
 	}
 
 	/**
-	 * Protocol for the LAST turn of the branch: the current context plus one instruction. The request
-	 * starts with exactly what the model saw last, so a prompt cache only has to read the new tokens.
+	 * The chat context up to and including `turn`, as the model saw it when that turn ended; undefined
+	 * when the turn is no longer in the context (an earlier compaction summarized it).
+	 */
+	function contextUpTo(ctx: ExtensionContext, turn: Turn): unknown[] | undefined {
+		const projection = ctx.sessionManager.buildSessionProjection();
+		const ids = new Set(turn.entries.map((e) => e.id));
+		let cut = -1;
+		projection.entries.forEach((e, i) => {
+			if (ids.has(e.sourceEntry.id) && e.messages.length) cut = i;
+		});
+		if (cut < 0) return undefined;
+		return convertToLlm(projection.entries.slice(0, cut + 1).flatMap((e) => e.messages));
+	}
+
+	/**
+	 * Protocol for a turn from the chat context plus one instruction. For the LAST turn the request
+	 * starts with exactly what the model saw last; with `upTo` it is cut after that earlier turn, so the
+	 * model sees nothing later. Either way it is a prefix of what the cache holds.
 	 */
 	async function backfillByPrefix(
 		ctx: ExtensionContext,
@@ -800,14 +825,19 @@ export default function protokoll(pi: ExtensionAPI) {
 		instruction: string,
 		signal: AbortSignal | undefined,
 		progress?: { bar: Progress; step: Step },
+		upTo?: Turn,
 	): Promise<ProtocolEntryData | undefined> {
 		if (progress) progress.bar.start(progress.step);
 		let messages: unknown[];
 		try {
-			messages = [
-				...convertToLlm(ctx.sessionManager.buildSessionProjection().messages),
-				{ role: "user" as const, content: instruction, timestamp: Date.now() },
-			];
+			const context = upTo
+				? contextUpTo(ctx, upTo)
+				: convertToLlm(ctx.sessionManager.buildSessionProjection().messages);
+			if (!context) {
+				lastFailure = "turn no longer in the context";
+				return undefined;
+			}
+			messages = [...context, { role: "user" as const, content: instruction, timestamp: Date.now() }];
 		} catch {
 			return undefined;
 		}
@@ -1000,6 +1030,9 @@ export default function protokoll(pi: ExtensionAPI) {
 					: { version: 1, userEntryId: turn.userEntryId, turn: turn.number, source: "missing" },
 			);
 		}
+		if (turn && finished && config.backfill && config.interruptedProtocol === "next-turn") {
+			drafts.push(...(await backfillInterrupted(ctx, turns, turn, stored, drafts)));
+		}
 		if (!drafts.length && !edits.length) return;
 		return {
 			entries: [
@@ -1143,11 +1176,7 @@ export default function protokoll(pi: ExtensionAPI) {
 			.sort((a, b) => b.number - a.number)
 			.slice(0, config.backfillMaxPerCompaction);
 		// a cut inside the last turn means "still running" only while the agent works; a turn that
-		// ended early (aborted, error, output limit) is finished and gets its protocol for good
-		const stoppedEarly = (turn: Turn) => {
-			const last = [...turn.entries].reverse().find((e) => e.message?.role === "assistant")?.message;
-			return ["aborted", "error", "length"].includes(last?.stopReason ?? "");
-		};
+		// ended early (aborted, error, output limit) is finished and gets its protocol for good (stoppedEarly)
 		const jobs = candidates.map((turn) => {
 			const progress = turn === inProgress && !stoppedEarly(turn);
 			return {
@@ -1164,13 +1193,23 @@ export default function protokoll(pi: ExtensionAPI) {
 			if (signal?.aborted) break;
 			const { turn } = job;
 			let data: ProtocolEntryData | undefined;
-			if (allowPrefix && turn.userEntryId === lastTurn?.userEntryId) {
+			if (allowPrefix) {
+				// newest first (candidates are sorted that way): each earlier turn's context is a prefix of
+				// the request before, so all of them come from the cache; the model sees nothing later
+				const isLast = turn.userEntryId === lastTurn?.userEntryId;
 				const instruction = job.progress
 					? progressRequest(config)
-					: protocols.get(turn.userEntryId)?.source === "missing"
-						? followUpRequest(config)
-						: interruptedRequest(config);
-				data = await backfillByPrefix(ctx, turn, instruction, signal, { bar, step: job.step });
+					: stoppedEarly(turn)
+						? interruptedRequest(config)
+						: followUpRequest(config);
+				data = await backfillByPrefix(
+					ctx,
+					turn,
+					instruction,
+					signal,
+					{ bar, step: job.step },
+					isLast ? undefined : turn,
+				);
 			}
 			if (!data && !signal?.aborted) data = await backfillByTranscript(ctx, turn, signal, { bar, step: job.step });
 			if (!data) {
