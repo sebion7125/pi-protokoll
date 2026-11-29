@@ -278,15 +278,54 @@ const FIELD_ALIASES: Record<string, Exclude<keyof ProtocolFields, "other">> = {
 	"index line": "index",
 };
 
+const ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " " };
+
+/**
+ * Undoes the escaping models sometimes apply to a protocol line (used when a line read as written
+ * has no key): Markdown backslash escapes before
+ * punctuation (`result\|`, `\*\*Result:\*\*`, `\- item`, `foo\_bar`) and HTML entities (`&gt;`,
+ * `&#124;`, `&#x7C;`). A backslash before a letter or digit stays (`C:\temp`, `\n` in code).
+ */
+export function unescapeProtocolText(line: string): string {
+	return line
+		.replace(/\\([!-/:-@[-`{-~])/g, "$1")
+		.replace(/&(?:#(\d{1,6})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (m, dec, hex, name) => {
+			if (dec) return String.fromCodePoint(Number(dec));
+			if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
+			return ENTITIES[name.toLowerCase()] ?? m;
+		});
+}
+
+/**
+ * Splits a block body into lines. A block written on one line with literal "\n" sequences (JSON
+ * habit) is split at those, but only when it has no real line breaks and a piece starts with a key.
+ */
+export function blockLines(body: string): string[] {
+	const lines = body.split(/\r?\n/);
+	if (lines.length !== 1 || !/\\n/.test(body)) return lines;
+	const parts = body.split(/\\n/);
+	// only when the pieces start with keys: "printf(\"\\n\")" in a value stays one line
+	return parts.slice(1).some((part) => matchKeyLine(part) !== undefined) ? parts : lines;
+}
+
 /**
  * Reads one "key: value" line of a protocol block, as tolerant as possible about how it is spelled
  * while still requiring a known key, so that prose does not count as a protocol:
  * - separators `:`, `：` (full width), `|`, `=`, `->`, `=>`, and ` - ` with spaces around it;
  * - list markers (`-`, `*`, `•`, `+`, `1.`), Markdown headings (`## result`), bold or italic
  *   keys (`**Result:**`, `**Result**:`), quoted keys (`"result": "…",`), any letter case;
- * - a heading or a bold key alone on its line opens the key; its values follow on the next lines.
+ * - a heading or a bold key alone on its line opens the key; its values follow on the next lines;
+ * - escaped forms (`result\|`, `\*\*Result:\*\*`, `&#124;`), tried only when the line as written has no key.
  */
 export function matchKeyLine(line: string): { key: Exclude<keyof ProtocolFields, "other">; value: string } | undefined {
+	// as written first, so values keep their backslashes; unescaped only when that finds no key
+	const plain = readKeyLine(line);
+	if (plain) return plain;
+	const unescaped = unescapeProtocolText(line);
+	return unescaped === line ? undefined : readKeyLine(unescaped);
+}
+
+function readKeyLine(line: string): { key: Exclude<keyof ProtocolFields, "other">; value: string } | undefined {
 	let s = line.trim();
 	const heading = /^#{1,6}\s+/.test(s);
 	s = s.replace(/^(?:#{1,6}\s+|[-*•+]\s+|\d{1,3}[.)]\s+)/, "");
@@ -500,7 +539,7 @@ function atLineStart(text: string, pos: number): boolean {
 
 /** True when the text carries at least one known protocol key on a line of its own. */
 export function hasProtocolKeys(text: string): boolean {
-	return text.split(/\r?\n/).some((line) => matchKeyLine(line) !== undefined);
+	return blockLines(text).some((line) => matchKeyLine(line) !== undefined);
 }
 
 function escapeRegExp(s: string): string {
@@ -628,7 +667,7 @@ export function parseBlock(body: string): ProtocolFields | undefined {
 	const push = (k: keyof ProtocolFields, v: string) => {
 		fields[k] = [...(fields[k] ?? []), v];
 	};
-	for (const rawLine of body.split(/\r?\n/)) {
+	for (const rawLine of blockLines(body)) {
 		const line = rawLine.trim();
 		if (!line) continue;
 		const m = matchKeyLine(line);

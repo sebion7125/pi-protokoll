@@ -106,6 +106,7 @@ import {
 	touchedFiles,
 	turnHasWork,
 	turnUserText,
+	unescapeProtocolText,
 	usageLines,
 } from "../src/core.ts";
 
@@ -279,6 +280,31 @@ describe("matchKeyLine", () => {
 		]) {
 			expect(matchKeyLine(line), line).toBeUndefined();
 		}
+	});
+});
+
+describe("escaped keys", () => {
+	it("reads keys behind Markdown escapes and HTML entities", () => {
+		expect(matchKeyLine("result\\| fixed")).toEqual({ key: "result", value: "fixed" });
+		expect(matchKeyLine("\\*\\*Result:\\*\\* fixed")).toEqual({ key: "result", value: "fixed" });
+		expect(matchKeyLine("\\- result: fixed")).toEqual({ key: "result", value: "fixed" });
+		expect(matchKeyLine("result&#124; fixed")).toEqual({ key: "result", value: "fixed" });
+		expect(matchKeyLine("result&#x7C; fixed")).toEqual({ key: "result", value: "fixed" });
+		expect(matchKeyLine("result -&gt; fixed")).toEqual({ key: "result", value: "fixed" });
+	});
+	it("keeps backslashes in values when the line reads as written", () => {
+		expect(matchKeyLine("rule: escape dots as \\. in regexes")?.value).toBe("escape dots as \\. in regexes");
+		expect(matchKeyLine("files: C:\\temp\\a.ts")?.value).toBe("C:\\temp\\a.ts");
+	});
+	it("unescapes punctuation and entities only", () => {
+		expect(unescapeProtocolText("a\\_b \\n &amp; &unknown; &#60;")).toBe("a_b \\n & &unknown; <");
+	});
+	it("splits a one-line block at literal \\n only when the pieces start with keys", () => {
+		const f = parseBlock("result: a\\nopen: b\\ntags: c");
+		expect(f?.result).toEqual(["a"]);
+		expect(f?.open).toEqual(["b"]);
+		expect(f?.tags).toEqual(["c"]);
+		expect(parseBlock('result: printf("\\n") fixed')?.result).toEqual(['printf("\\n") fixed']);
 	});
 });
 
