@@ -102,7 +102,8 @@ mit ihnen arbeitet; ihr Text bleibt mit `keepUserMessages` im Wortlaut erhalten.
 6. **Nachschlagen** für das Modell:
    - `protocol_read("12, 40-44")` liefert die gespeicherten Protokolle samt deiner Nachricht,
    - `protocol_search(query)` findet Züge über Stichwörter (Tags zählen doppelt),
-   - `protocol_turn(n)` liefert das Originaltranskript eines Zugs.
+   - `protocol_turn(n)` liefert das Originaltranskript eines Zugs,
+   - `protocol_state(Gegenstand)` liefert einen Gegenstand der Zustandsbeschreibung vollständig (nur mit `topicFocus`).
 
 7. **Umschalten mitten in der Sitzung.** `/protokoll off` lässt Systemprompt und Werkzeugliste
    byte-genau unverändert und fügt an der aktuellen Position eine Nachricht ein, die die Regeln

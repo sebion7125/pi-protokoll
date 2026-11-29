@@ -95,7 +95,8 @@ start the turn that works with them, and their text is kept verbatim with `keepU
 6. **Lookup tools** for the model:
    - `protocol_read("12, 40-44")` returns the full stored protocols plus your message,
    - `protocol_search(query)` finds turns by keywords (tags count double),
-   - `protocol_turn(n)` returns the original transcript of one turn.
+   - `protocol_turn(n)` returns the original transcript of one turn,
+   - `protocol_state(topic)` returns one topic of the state of work in full (only with `topicFocus`).
 
 7. **Switching inside a session.** `/protokoll off` leaves the system prompt and the tool list
    byte-identical and inserts one message at the current position that withdraws the rules; the
