@@ -54,6 +54,22 @@ export interface ProtocolConfig {
 	 * would have had, and what is older stays reachable through the index and the lookup tools.
 	 */
 	stateOfWork: boolean;
+	/**
+	 * Topic focus (needs the state of work): every protocol names the topic of its turn (`topic:`),
+	 * the state of work is written as one section per topic, and at compaction only the topics of the
+	 * recent turns are shown in full; every other topic gets one line. protocol_state returns any
+	 * topic in full. The choice is made at compaction only, so the summary stays the same between
+	 * compactions (prefix cache).
+	 */
+	topicFocus: boolean;
+	/**
+	 * With topicFocus: when a user message matches a topic that was shown as one line, its full state
+	 * is added as a message after the user message (append-only, so the prefix cache stays valid); each
+	 * topic at most once between two compactions.
+	 */
+	topicAutoload: boolean;
+	/** At most this many topics added per user message by topicAutoload. */
+	topicAutoloadMax: number;
 	/** Keep at most this many of the latest turns in full. */
 	keepRecentTurns: number;
 	/** …and at most this share of the context window (percent). The smaller limit wins. */
@@ -114,6 +130,9 @@ export const DEFAULT_CONFIG: ProtocolConfig = {
 	compaction: "protocol",
 	consolidate: true,
 	stateOfWork: true,
+	topicFocus: false,
+	topicAutoload: false,
+	topicAutoloadMax: 2,
 	keepRecentTurns: 3,
 	keepRecentPercent: 10,
 	keepUserMessages: true,
@@ -257,6 +276,8 @@ export interface ProtocolFields {
 	index?: string[];
 	/** Search terms chosen by the model to find the turn again (absent in older protocols). */
 	tags?: string[];
+	/** Name of the subject the turn worked on, reused across turns (topicFocus; absent otherwise). */
+	topic?: string[];
 	other: string[];
 }
 
@@ -280,6 +301,9 @@ const FIELD_ALIASES: Record<string, Exclude<keyof ProtocolFields, "other">> = {
 	tags: "tags",
 	tag: "tags",
 	keywords: "tags",
+	topic: "topic",
+	topics: "topic",
+	subject: "topic",
 	"open items": "open",
 	"open questions": "open",
 	"open points": "open",
@@ -489,8 +513,22 @@ export function isNoneItem(value: string): boolean {
 }
 
 export function emptyFields(): ProtocolFields {
-	return { result: [], decision: [], files: [], open: [], rule: [], revoke: [], index: [], tags: [], other: [] };
+	return {
+		result: [],
+		decision: [],
+		files: [],
+		open: [],
+		rule: [],
+		revoke: [],
+		index: [],
+		tags: [],
+		topic: [],
+		other: [],
+	};
 }
+
+const TOPIC_FORMAT_LINE =
+	"topic: the subject this turn worked on in 1-4 words, a name you reuse for every turn on the same subject (e.g. leaf palette, terrain shader); one per line if it worked on several";
 
 /** The block with its keys and the closing rules; shared by the system prompt section and the requests that carry the format themselves. */
 function blockFormatLines(config: ProtocolConfig): string[] {
@@ -505,6 +543,7 @@ function blockFormatLines(config: ProtocolConfig): string[] {
 		"revoke: an earlier rule the user withdrew",
 		"index: one line of at most 20 words that will stand for this turn among hundreds of others once the details are gone; name the subject and the outcome (what is now true, decided or known), not the activity",
 		"tags: 3-6 search terms, comma separated, that you would type into protocol_search to find this turn again: the specific names of what it was about (identifiers, files, parameters, effects, and the user's own words for the topic in their language); no words that fit almost every turn of this session",
+		...(config.topicFocus ? [TOPIC_FORMAT_LINE] : []),
 		`</${t}>`,
 		"",
 		`Leave out keys with nothing to report, except open. Stay under ${config.maxWords} words. Write the block in English, whatever language the conversation uses. Copy names, numbers, paths and identifiers exactly. Do not mention the block in your answer.`,
@@ -1718,6 +1757,8 @@ export interface FoldState {
 	rules?: string[];
 	/** Turns up to this number are already contained in `rules`. */
 	rulesThrough?: number;
+	/** topicFocus: headings of the sections shown as one line in the summary of this compaction. */
+	cold?: string[];
 }
 
 export function encodeRanges(numbers: Iterable<number>): string {
@@ -1822,6 +1863,8 @@ export interface CompactionPlan {
 
 function protocolLines(f: ProtocolFields): string[] {
 	const lines: string[] = [];
+	const topics = (f.topic ?? []).filter((x) => x.trim());
+	if (topics.length) lines.push(`Topic: ${topics.join("; ")}`);
 	for (const r of f.result) lines.push(`Result: ${r}`);
 	for (const d of f.decision) lines.push(`Decision: ${d}`);
 	if (f.files.length) lines.push(`Files: ${f.files.join(", ")}`);
@@ -2099,20 +2142,24 @@ export function shortenPrompt(text: string, maxWords: number): string {
 	const words = text.split(/\s+/).filter(Boolean).length;
 	return [
 		`The following text has ${words} words and must be shortened to at most ${maxWords} words.`,
-		"Shorten every topic evenly: keep every heading and every topic, the last topics and the known problems as well. Keep facts, names, numbers, paths and the [T..] references; drop details and explanations first, never add anything. Output only the shortened text.",
+		"Shorten every topic evenly: keep every heading exactly as written and every topic, the last topics and the known problems as well. Keep facts, names, numbers, paths and the [T..] references; drop details and explanations first, never add anything. Output only the shortened text.",
 		"",
 		text,
 	].join("\n");
 }
 
-export function foldPrompt(previousNarrative: string, turnsText: string, maxWords: number): string {
+export function foldPrompt(previousNarrative: string, turnsText: string, maxWords: number, topics = false): string {
 	return [
 		"You keep the STATE OF WORK of a long working session up to date. It replaces older turns that no longer fit into the context.",
 		"Below are the current state and the protocols of turns that now leave the detailed log. Rewrite the state so that it also covers these turns.",
 		"Newer turns follow in the context separately, so this state is a record of the OLDER part only: write no next steps or plans, they would be outdated.",
-		"Organise it by topic (one short heading per topic): the goal, what exists and works, important decisions with their reasons, approaches that were tried and dropped and why, known problems. It is an overview: an index with one line per turn is kept separately, so refer to turns like [T12] instead of repeating every detail.",
+		topics
+			? "Organise it in one section per topic. Every section starts with a heading line of the form `### <topic name>`; for each topic say what exists and works, important decisions with their reasons, approaches that were tried and dropped and why, known problems. Each section must stand on its own, because sections are also shown alone. It is an overview: an index with one line per turn is kept separately, so refer to turns like [T12] instead of repeating every detail."
+			: "Organise it by topic (one short heading per topic): the goal, what exists and works, important decisions with their reasons, approaches that were tried and dropped and why, known problems. It is an overview: an index with one line per turn is kept separately, so refer to turns like [T12] instead of repeating every detail.",
 		"KEEP EVERY TOPIC of the current state. Shorten its wording if space is needed, but never drop a topic, a decision or a number unless one of the new turns replaced it; then state only the result.",
-		"Add the new turns to the matching topics or as new topics.",
+		topics
+			? "Keep the heading of every existing section exactly as it is. Put each new turn into the section named by its Topic line (use that name as the heading), or into the existing section on the same subject; a section for a new topic goes at the end. Text that belongs to no topic (the overall goal) may stand before the first heading."
+			: "Add the new turns to the matching topics or as new topics.",
 		"Put the turn number in brackets after facts a reader may want to look up, like [T12].",
 		"Leave out rules from the user, open items and file lists: they are kept separately.",
 		"Do not invent anything that is not in the input. Copy names, numbers and paths exactly.",
@@ -2331,6 +2378,215 @@ export function renderStatus(
 		if (notes.kept.length) sections.push("", "## Review notes", notes.kept.map((n) => `- ${n}`).join("\n"));
 	}
 	return { text: sections.join("\n"), dropped };
+}
+
+// ============================================================================
+// Topic focus: the state of work in sections, hot topics in full, the rest as one line
+// ============================================================================
+
+export interface StateSection {
+	/** heading text as the model wrote it */
+	name: string;
+	/** the whole section including its heading line */
+	text: string;
+	/** turn numbers referenced in the section ([T12], [T12–T14], [T3, T7]) */
+	refs: number[];
+}
+
+const SECTION_HEADING = /^\s{0,3}(?:#{2,4}\s+(.+?)\s*#*|\*\*([^*]{1,80}?)\*\*:?)\s*$/;
+
+/** Turn numbers in bracketed references: [T12], [T12–T14], [T12-14], [T3, T7]. */
+export function sectionRefs(text: string): number[] {
+	const out = new Set<number>();
+	for (const m of text.matchAll(/\[(T\d[^\]]{0,80})\]/g)) {
+		for (const r of m[1].matchAll(/T?(\d+)(?:\s*[–-]\s*T?(\d+))?/g)) {
+			const a = Number(r[1]);
+			const b = r[2] ? Number(r[2]) : a;
+			for (let n = a; n <= b && n - a < 1000; n++) out.add(n);
+		}
+	}
+	return [...out].sort((a, b) => a - b);
+}
+
+/** Splits the state of work at its headings. Text before the first heading is the preamble. */
+export function stateSections(narrative: string): { preamble: string; sections: StateSection[] } {
+	const pre: string[] = [];
+	const sections: { name: string; lines: string[] }[] = [];
+	for (const line of narrative.split(/\r?\n/)) {
+		const m = SECTION_HEADING.exec(line);
+		const name = m ? (m[1] ?? m[2] ?? "").trim() : "";
+		if (name) sections.push({ name, lines: [line] });
+		else if (sections.length) sections[sections.length - 1].lines.push(line);
+		else pre.push(line);
+	}
+	return {
+		preamble: pre.join("\n").trim(),
+		sections: sections.map((x) => {
+			const text = x.lines.join("\n").trimEnd();
+			return { name: x.name, text, refs: sectionRefs(text) };
+		}),
+	};
+}
+
+/** True when a section heading and a topic name (or tag) mean the same subject. */
+export function topicMatches(heading: string, name: string): boolean {
+	const a = norm(heading);
+	const b = norm(name);
+	if (!a || !b) return false;
+	if (a === b) return true;
+	// containment only for names long enough not to match everything ("ui" in "build")
+	const shorter = a.length < b.length ? a : b;
+	const longer = a.length < b.length ? b : a;
+	if (shorter.length >= 4 && ` ${longer} `.includes(` ${shorter} `)) return true;
+	return similarity(a, b) >= 0.5;
+}
+
+/** Topic names of turns (the `topic:` lines; turns without them contribute their tags). */
+export function turnTopics(turns: Turn[], protocols: Map<string, ProtocolEntryData>): string[] {
+	const out: string[] = [];
+	for (const t of turns) {
+		const f = protocols.get(t.userEntryId)?.fields;
+		const topics = (f?.topic ?? [])
+			.flatMap((x) => x.split(";"))
+			.map((x) => x.trim())
+			.filter(Boolean);
+		out.push(...(topics.length ? topics : turnTags(t, protocols.get(t.userEntryId))));
+	}
+	return out;
+}
+
+/**
+ * Which sections are hot: those that reference a turn folded in this compaction (just written
+ * about), those whose heading names a topic of the recent turns, and in any case the
+ * `newest` sections with the latest references, so the state never shows nothing in full.
+ */
+export function hotSections(
+	sections: StateSection[],
+	recent: { topics: string[]; folded: Set<number> },
+	newest = 2,
+): Set<string> {
+	const hot = new Set<string>();
+	for (const s of sections) {
+		if (s.refs.some((n) => recent.folded.has(n))) hot.add(s.name);
+		else if (recent.topics.some((t) => topicMatches(s.name, t))) hot.add(s.name);
+	}
+	const byLatest = [...sections]
+		.map((s, i) => ({ s, i, last: s.refs.length ? s.refs[s.refs.length - 1] : 0 }))
+		.sort((x, y) => y.last - x.last || y.i - x.i);
+	for (const { s } of byLatest.slice(0, newest)) hot.add(s.name);
+	return hot;
+}
+
+function rangeLabel(refs: number[]): string {
+	if (!refs.length) return "";
+	const a = refs[0];
+	const b = refs[refs.length - 1];
+	return a === b ? ` [T${a}]` : ` [T${a}–T${b}]`;
+}
+
+/** First line of real content of a section (bullets and emphasis removed). */
+function sectionGist(section: StateSection, maxChars: number): string {
+	const body = section.text.split(/\r?\n/).slice(1);
+	const line = body
+		.map((l) =>
+			l
+				.replace(/^\s*(?:[-*•+]|\d{1,3}[.)])\s+/, "")
+				.replace(/\*\*/g, "")
+				.trim(),
+		)
+		.find((l) => l.length > 0);
+	return line ? short(line, maxChars) : "";
+}
+
+/**
+ * The state of work as shown in the summary with topic focus: preamble and hot sections in full,
+ * every other section as one line with its turn range. Returns the text and the cold headings.
+ * Without headings, or when no section would be cold, the narrative is returned unchanged.
+ */
+export function focusNarrative(narrative: string, hot: Set<string>): { text: string; cold: string[] } {
+	const { preamble, sections } = stateSections(narrative);
+	const cold = sections.filter((s) => !hot.has(s.name));
+	if (!sections.length || !cold.length) return { text: narrative, cold: [] };
+	const out: string[] = [];
+	if (preamble) out.push(preamble, "");
+	for (const s of sections) if (hot.has(s.name)) out.push(s.text, "");
+	out.push('### Other topics (one line each; protocol_state("<topic>") returns the full state of a topic)');
+	for (const s of cold) {
+		const gist = sectionGist(s, 140);
+		const last = s.refs[s.refs.length - 1];
+		const range = last !== undefined && gist.includes(`T${last}`) && s.refs.length === 1 ? "" : rangeLabel(s.refs);
+		out.push(`- ${s.name}${gist ? `: ${gist}` : ""}${range}`);
+	}
+	return { text: out.join("\n").trim(), cold: cold.map((s) => s.name) };
+}
+
+/** The full section(s) of a topic in the stored state of work; best match first. */
+export function findSections(narrative: string, topic: string): StateSection[] {
+	const { sections } = stateSections(narrative);
+	return sections
+		.filter((s) => topicMatches(s.name, topic))
+		.map((s) => ({ s, score: norm(s.name) === norm(topic) ? 2 : similarity(s.name, topic) }))
+		.sort((x, y) => y.score - x.score)
+		.map((x) => x.s);
+}
+
+/** Two words match when equal or, both at least 5 letters long, sharing their first 5 letters. */
+function wordsMatch(a: string, b: string): boolean {
+	if (a === b) return true;
+	return a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5);
+}
+
+export interface TopicPick {
+	section: StateSection;
+	score: number;
+}
+
+/**
+ * Cold topics a user message may concern. A word of the message that matches a word of the topic's
+ * heading counts 2, one that matches a tag or topic name of a turn the section references counts 1;
+ * a topic needs at least 2. Best first, at most `max`; headings in `exclude` are skipped.
+ */
+export function topicAutoloadPicks(
+	prompt: string,
+	narrative: string,
+	cold: string[],
+	tagsOfTurn: (n: number) => string[],
+	exclude: Set<string>,
+	max: number,
+): TopicPick[] {
+	if (max <= 0 || !cold.length) return [];
+	const query = [...contentWords(prompt)].filter((w) => w.length >= 3);
+	if (!query.length) return [];
+	const coldKeys = new Set(cold.map(norm));
+	const excluded = new Set([...exclude].map(norm));
+	const picks: TopicPick[] = [];
+	for (const section of stateSections(narrative).sections) {
+		const key = norm(section.name);
+		if (!coldKeys.has(key) || excluded.has(key)) continue;
+		const head = [...contentWords(section.name)];
+		const tags = [...contentWords(section.refs.flatMap(tagsOfTurn).join(" "))];
+		let score = 0;
+		for (const w of query) {
+			if (head.some((h) => wordsMatch(w, h))) score += 2;
+			else if (tags.some((t) => wordsMatch(w, t))) score += 1;
+		}
+		if (score >= 2) picks.push({ section, score });
+	}
+	return picks
+		.sort(
+			(x, y) =>
+				y.score - x.score ||
+				(y.section.refs[y.section.refs.length - 1] ?? 0) - (x.section.refs[x.section.refs.length - 1] ?? 0),
+		)
+		.slice(0, max);
+}
+
+/** The message that carries recalled topics; placed after the user message. */
+export function topicAutoloadMessage(sections: StateSection[], maxTokensEach = 1500): string {
+	return [
+		"[pi-protokoll] State of earlier topics this request may concern, from the session protocol as of the last compaction. Anything newer in this conversation takes precedence; protocol_read returns the turns in brackets.",
+		...sections.map((s) => clipToTokens(s.text, maxTokensEach, `rest via protocol_state("${s.name}")`)),
+	].join("\n\n");
 }
 
 export function renderSummary(status: string, detail: TurnBlock[], config: ProtocolConfig): string {
@@ -2840,7 +3096,7 @@ export function sessionStats(branch: PlainEntry[]): SessionStats {
 }
 
 /** The tools of this extension that read earlier turns. */
-export const LOOKUP_TOOLS = ["protocol_search", "protocol_read", "protocol_turn"] as const;
+export const LOOKUP_TOOLS = ["protocol_search", "protocol_read", "protocol_turn", "protocol_state"] as const;
 export type LookupToolName = (typeof LOOKUP_TOOLS)[number];
 
 export interface LookupCall {
@@ -2909,7 +3165,9 @@ export function lookupLines(l: LookupStats): string[] {
 	if (!l.calls.length) return ["lookups: none – the model has not looked into earlier turns in this session"];
 	return [
 		`lookups: ${l.calls.length} in ${l.turns.length} turn${l.turns.length === 1 ? "" : "s"} ` +
-			`(${LOOKUP_TOOLS.map((n) => `${n} ${l.byTool[n]}`).join(", ")}; failed ${l.failed})`,
+			`(${LOOKUP_TOOLS.filter((n) => n !== "protocol_state" || l.byTool[n] > 0)
+				.map((n) => `${n} ${l.byTool[n]}`)
+				.join(", ")}; failed ${l.failed})`,
 	];
 }
 

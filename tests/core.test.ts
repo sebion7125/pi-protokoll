@@ -1682,7 +1682,7 @@ describe("stats: numbers per compaction", () => {
 			result("x4", false),
 		];
 		const l = collectLookupStats(branch);
-		expect(l.byTool).toEqual({ protocol_search: 1, protocol_read: 1, protocol_turn: 1 });
+		expect(l.byTool).toEqual({ protocol_search: 1, protocol_read: 1, protocol_turn: 1, protocol_state: 0 });
 		expect(l.turns).toEqual([2, 3]);
 		expect(l.failed).toBe(1);
 		expect(l.calls.map((c) => [c.turn, c.tool, c.failed])).toEqual([

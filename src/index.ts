@@ -61,12 +61,15 @@ import {
 	encodeRanges,
 	extractBlock,
 	type FoldState,
+	findSections,
+	focusNarrative,
 	foldInputs,
 	foldPrompt,
 	followUpRequest,
 	hasProtocolKeys,
 	hasSystemMessage,
 	hideBlocks,
+	hotSections,
 	indexBudget,
 	interruptedRequest,
 	isNoneItem,
@@ -138,6 +141,7 @@ import {
 	shortenPrompt,
 	similarity,
 	staleSwitchEntries,
+	stateSections,
 	statsSummary,
 	statsTable,
 	statsTotalsLines,
@@ -147,8 +151,11 @@ import {
 	systemPromptSection,
 	type Turn,
 	tok,
+	topicAutoloadMessage,
+	topicAutoloadPicks,
 	touchedFiles,
 	turnHasWork,
+	turnTopics,
 	turnUserText,
 } from "./core.ts";
 import {
@@ -185,6 +192,9 @@ const CONTEXT_KEY = "session_context";
 const TOOL_NAME = "protocol_turn";
 const SEARCH_TOOL = "protocol_search";
 const READ_TOOL = "protocol_read";
+const STATE_TOOL = "protocol_state";
+/** customType of the message that carries topics loaded for a user message (topicAutoload). */
+const TOPIC_MESSAGE = "protokoll-topics";
 /** Fixed text of the summary around the tiers (header, section titles). */
 const SUMMARY_OVERHEAD = 400;
 /** Share of the narrative budget that the model is told to aim for. */
@@ -681,6 +691,7 @@ export default function protokoll(pi: ExtensionAPI) {
 			[TOOL_NAME, declared && config.lookupTool],
 			[READ_TOOL, declared && config.lookupTool],
 			[SEARCH_TOOL, declared && config.searchTool],
+			[STATE_TOOL, declared && config.topicFocus && config.stateOfWork],
 		]);
 		const active = pi.getActiveTools();
 		let next = active.filter((t) => want.get(t) !== false);
@@ -765,6 +776,55 @@ export default function protokoll(pi: ExtensionAPI) {
 			// which works only while the withdrawal is still in the context
 			event.systemPromptOptions.sections[SECTION_KEY] = section;
 		} else delete event.systemPromptOptions.sections[SECTION_KEY];
+	});
+
+	/**
+	 * topicAutoload: a user message that names a topic shown only as one line in the session protocol
+	 * gets that topic's full state as a message right after it. The message stays in the session, so
+	 * nothing earlier in the context changes (prefix cache); each topic at most once between two
+	 * compactions. Runs after the handler above, which has updated `enabled` and `compacted`.
+	 */
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (!enabled || !compacted || event.messageType !== "user") return;
+		if (!config.topicFocus || !config.topicAutoload || !config.stateOfWork) return;
+		const branch = plainBranch(ctx);
+		const state = latestFoldState(branch, branch.length);
+		if (!state?.cold?.length) return;
+		// topics already loaded since the last compaction
+		let last = -1;
+		branch.forEach((e, i) => {
+			if (e.type === "compaction") last = i;
+		});
+		const loaded = new Set<string>();
+		for (const e of branch.slice(last + 1)) {
+			const d = (e as PlainEntry & { details?: { topics?: unknown } }).details;
+			if (e.type === "custom_message" && e.customType === TOPIC_MESSAGE && Array.isArray(d?.topics))
+				for (const t of d.topics) if (typeof t === "string") loaded.add(t);
+		}
+		const turns = collectTurns(branch);
+		const protocols = collectProtocols(branch);
+		const tagsOfTurn = (n: number): string[] => {
+			const t = turns[n - 1];
+			const f = t ? protocols.get(t.userEntryId)?.fields : undefined;
+			return [...(f?.tags ?? []), ...(f?.topic ?? [])];
+		};
+		const picks = topicAutoloadPicks(
+			event.prompt,
+			state.narrative,
+			state.cold,
+			tagsOfTurn,
+			loaded,
+			config.topicAutoloadMax,
+		);
+		if (!picks.length) return;
+		return {
+			message: {
+				customType: TOPIC_MESSAGE,
+				content: topicAutoloadMessage(picks.map((p) => p.section)),
+				display: true,
+				details: { topics: picks.map((p) => p.section.name), scores: picks.map((p) => p.score) },
+			},
+		};
 	});
 
 	/**
@@ -1398,6 +1458,8 @@ export default function protokoll(pi: ExtensionAPI) {
 		// exactly, and the limit itself stays what the settings say
 		const words = Math.max(60, Math.floor(narrativeTokens * NARRATIVE_TARGET * 0.7));
 		let newlyFolded = 0;
+		/** turns folded in this pass: the sections that mention them were just written (topic focus) */
+		const justFolded = new Set<number>();
 
 		const foldModel = protocolModel(ctx, settings.auxiliaryModel).model;
 		const willConsolidate = useModel && settings.consolidate && !!foldModel;
@@ -1418,7 +1480,7 @@ export default function protokoll(pi: ExtensionAPI) {
 				const prog = bar && step ? { bar, step } : undefined;
 				let next = await ask(
 					ctx,
-					foldPrompt(narrative, chunk.text, words),
+					foldPrompt(narrative, chunk.text, words, settings.topicFocus),
 					Math.min(8192, narrativeTokens * 3),
 					signal,
 					prog,
@@ -1454,7 +1516,10 @@ export default function protokoll(pi: ExtensionAPI) {
 					);
 				}
 				narrative = next;
-				for (const n of chunk.turns) folded.add(n);
+				for (const n of chunk.turns) {
+					folded.add(n);
+					justFolded.add(n);
+				}
 				for (const id of chunk.foreignIds) foreignConsumed.add(id);
 				newlyFolded += chunk.turns.length;
 				if (bar && step) bar.finish(step, true);
@@ -1504,12 +1569,30 @@ export default function protokoll(pi: ExtensionAPI) {
 
 		const foldedNums = [...folded];
 		const covers = foldedNums.length ? `${Math.min(...foldedNums)}–${Math.max(...foldedNums)}` : "";
+		// topic focus: the topics of the recent turns in full, every other topic as one line; chosen
+		// here only, so the summary stays the same until the next compaction (prefix cache)
+		let shown = narrative;
+		let cold: string[] = [];
+		if (settings.topicFocus && settings.stateOfWork && narrative.trim()) {
+			const recentTurns = [
+				...plan.detail.map((b) => b.turn),
+				...collectTurns(branch).filter((t) => t.index >= cutIndex),
+			];
+			const hot = hotSections(stateSections(narrative).sections, {
+				topics: turnTopics(recentTurns, protocols),
+				folded: justFolded,
+			});
+			const focused = focusNarrative(narrative, hot);
+			shown = focused.text;
+			cold = focused.cold;
+			if (cold.length) compactNote(ctx, `protokoll: ${hot.size} topics in full, ${cold.length} as one line`, "info");
+		}
 		const status = renderStatus(
 			{
 				rules,
 				open,
 				files,
-				narrative,
+				narrative: shown,
 				index,
 				pendingLines,
 				notes,
@@ -1528,6 +1611,7 @@ export default function protokoll(pi: ExtensionAPI) {
 				foreignConsumed: [...foreignConsumed],
 				rules,
 				rulesThrough: Math.max(rulesThrough, lastFinished),
+				...(cold.length ? { cold } : {}),
 			},
 			plan,
 			newlyFolded,
@@ -1742,7 +1826,34 @@ export default function protokoll(pi: ExtensionAPI) {
 				limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Maximum number of hits" })),
 			}),
 		},
+		[STATE_TOOL]: {
+			description:
+				'Return the full state of work of one topic of this session, as of the last compaction. Use it for topics listed under "Other topics" in the session protocol.',
+			parameters: Type.Object({
+				topic: Type.String({ description: "Topic name as listed in the session protocol" }),
+			}),
+		},
 	};
+
+	function lookupState(branch: PlainEntry[], topic: string): { text: string; details: Record<string, unknown> } {
+		const state = latestFoldState(branch, branch.length);
+		const narrative = state?.narrative ?? "";
+		const hits = findSections(narrative, topic);
+		if (!hits.length) {
+			const names = stateSections(narrative).sections.map((x) => x.name);
+			throw new Error(
+				names.length
+					? `No topic matches "${topic}". Topics: ${names.join("; ")}.`
+					: "The state of work has no topics yet; use protocol_search instead.",
+			);
+		}
+		const text = clipToTokens(
+			hits.map((h) => h.text).join("\n\n"),
+			config.lookupMaxTokens,
+			"output limit of protocol_state reached",
+		);
+		return { text, details: { topics: hits.map((h) => h.name) } };
+	}
 
 	function lookupTurn(branch: PlainEntry[], n: number): { text: string; details: Record<string, unknown> } {
 		const turns = collectTurns(branch);
@@ -1818,7 +1929,8 @@ export default function protokoll(pi: ExtensionAPI) {
 		if (name === SEARCH_TOOL)
 			return lookupSearch(branch, String(args.query ?? ""), typeof args.limit === "number" ? args.limit : undefined)
 				.text;
-		throw new Error(`Unknown tool ${name}; available: ${TOOL_NAME}, ${READ_TOOL}, ${SEARCH_TOOL}.`);
+		if (name === STATE_TOOL) return lookupState(branch, String(args.topic ?? "")).text;
+		throw new Error(`Unknown tool ${name}; available: ${TOOL_NAME}, ${READ_TOOL}, ${SEARCH_TOOL}, ${STATE_TOOL}.`);
 	}
 
 	pi.registerTool({
@@ -1854,11 +1966,30 @@ export default function protokoll(pi: ExtensionAPI) {
 		},
 	});
 
+	pi.registerTool({
+		name: STATE_TOOL,
+		label: "protokoll: topic state",
+		...lookupTools[STATE_TOOL],
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (!enabled) return disabledToolResult();
+			const r = lookupState(plainBranch(ctx), params.topic);
+			return { content: [{ type: "text", text: r.text }], details: r.details };
+		},
+	});
+
 	// ------------------------------------------------------------------ display
 
 	pi.registerMarkdownTransformer((markdown, context) =>
 		enabled && context.messageType === "assistant" ? hideBlocks(markdown, config.tag, context.isStreaming) : markdown,
 	);
+
+	pi.registerMessageRenderer<{ topics?: string[] }>(TOPIC_MESSAGE, (message, { expanded }, theme) => {
+		const topics = message.details?.topics ?? [];
+		const head = `▸ protokoll: topic state loaded – ${topics.join("; ") || "?"}`;
+		if (!expanded) return new Text(theme.fg("dim", head.length > 160 ? `${head.slice(0, 157)}…` : head), 1, 0);
+		const body = typeof message.content === "string" ? message.content : contentText(message.content);
+		return new Text(theme.fg("dim", `${head}\n${body}`), 1, 0);
+	});
 
 	pi.registerEntryRenderer<ProtocolEntryData>(PROTOCOL_ENTRY, (entry, { expanded }, theme) => {
 		const d = entry.data;
@@ -2004,11 +2135,13 @@ export default function protokoll(pi: ExtensionAPI) {
 	) {
 		const signal = ctx.signal;
 		const tools = withTools
-			? Object.entries(lookupTools).map(([name, t]) => ({
-					name,
-					description: t.description,
-					parameters: t.parameters,
-				}))
+			? Object.entries(lookupTools)
+					.filter(([name]) => name !== STATE_TOOL || (config.topicFocus && config.stateOfWork))
+					.map(([name, t]) => ({
+						name,
+						description: t.description,
+						parameters: t.parameters,
+					}))
 			: undefined;
 		return async (prompt: string, step: Step): Promise<{ text?: string; toolCalls: number }> => {
 			const base = step.label;

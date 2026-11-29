@@ -56,6 +56,7 @@ function harness(modelAnswers: ModelAnswer[] = [], config?: Record<string, unkno
 		registerCommand: (n: string, c: any) => commands.set(n, c),
 		registerMarkdownTransformer: () => {},
 		registerEntryRenderer: () => {},
+		registerMessageRenderer: () => {},
 		getActiveTools: () => activeTools,
 		getThinkingLevel: () => "medium",
 		setActiveTools: (t: string[]) => {
@@ -458,6 +459,105 @@ describe("protokoll extension", () => {
 		});
 	};
 	const tiered = { detailMaxTokens: 200, statusMaxTokens: 1500, consolidate: false };
+
+	it("topic focus: recent topics in full, the rest as one line, protocol_state and autoload", async () => {
+		const state1 = [
+			"Goal: demo.",
+			"### Terrain shader",
+			"- exp2 fog chosen [T3].",
+			"### Leaf palette",
+			"- DEMO_LEAFPAL with 8 colours [T14].",
+			"### Impostor atlas",
+			"- 16 views per tree [T22].",
+		].join("\n");
+		const state2 = `${state1}\n- mip bias rolled back [T27].`;
+		h = harness([state1, state2], { ...tiered, topicFocus: true, topicAutoload: true });
+		await h.fire("session_start", { reason: "startup" });
+		const topicOf = (i: number) => (i <= 10 ? "terrain shader" : i <= 20 ? "leaf palette" : "impostor atlas");
+		const tagsOf = (i: number) => (i <= 10 ? "Nebel, fog" : i <= 20 ? "Blätter, Blattfarben" : "Impostor, atlas");
+		const answer = (i: number) =>
+			`a${i}\n<protocol>\nresult: r${i}\ntopic: ${topicOf(i)}\ntags: ${tagsOf(i)}\n</protocol>`;
+		for (let i = 1; i <= 30; i++) await h.turn(`q${i}`, answer(i));
+		const first = (await compact(h)).compaction;
+		expect(h.requests[0].context.messages[0].content).toContain("### <topic name>");
+		h.branch.push({
+			id: "cmpT1",
+			type: "compaction",
+			summary: first.summary,
+			firstKeptEntryId: first.firstKeptEntryId,
+			details: first.details,
+		});
+		for (let i = 31; i <= 34; i++) await h.turn(`q${i}`, answer(30));
+		await h.fire("session_compact", {});
+		const second = (await compact(h)).compaction;
+		// only the impostor section was just written; leaf palette is among the two newest
+		expect(second.details.status.cold).toEqual(["Terrain shader"]);
+		expect(second.details.status.narrative).toBe(state2);
+		expect(second.summary).toContain("- Terrain shader: exp2 fog chosen [T3].");
+		expect(second.summary).not.toContain("### Terrain shader");
+		expect(second.summary).toContain("### Impostor atlas");
+		h.branch.push({
+			id: "cmpT2",
+			type: "compaction",
+			summary: second.summary,
+			firstKeptEntryId: second.firstKeptEntryId,
+			details: second.details,
+		});
+		await h.fire("session_compact", {});
+
+		// the tool returns the full section
+		await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
+		expect(h.activeTools()).toContain("protocol_state");
+		const r = await h.tools
+			.get("protocol_state")
+			.execute("id", { topic: "terrain shader" }, undefined, undefined, h.ctx);
+		expect(r.content[0].text).toBe("### Terrain shader\n- exp2 fog chosen [T3].");
+
+		// a message about the cold topic loads it once; a reply about a hot topic loads nothing
+		h.addUser("der Nebel im terrain shader ist zu dicht");
+		await h.fire("before_agent_start", {
+			messageType: "user",
+			prompt: "der Nebel im terrain shader ist zu dicht",
+			systemPromptOptions: { sections: {} },
+		});
+		const loaded = h.branch.filter((e) => e.customType === "protokoll-topics");
+		expect(loaded).toHaveLength(1);
+		expect(loaded[0].details).toMatchObject({ topics: ["Terrain shader"] });
+		expect(loaded[0].content).toContain("- exp2 fog chosen [T3].");
+		h.addUser("terrain shader again");
+		await h.fire("before_agent_start", {
+			messageType: "user",
+			prompt: "terrain shader again",
+			systemPromptOptions: { sections: {} },
+		});
+		h.addUser("impostor atlas please");
+		await h.fire("before_agent_start", {
+			messageType: "user",
+			prompt: "impostor atlas please",
+			systemPromptOptions: { sections: {} },
+		});
+		expect(h.branch.filter((e) => e.customType === "protokoll-topics")).toHaveLength(1);
+	});
+
+	it("topic focus off: no topic line, no sections, no protocol_state", async () => {
+		h = harness(["STATE A [T2]."], tiered);
+		await h.fire("session_start", { reason: "startup" });
+		for (let i = 1; i <= 30; i++) await h.turn(`q${i}`, `a${i}\n<protocol>\nresult: r${i}\n</protocol>`);
+		const c = (await compact(h)).compaction;
+		expect(c.details.status.cold).toBeUndefined();
+		expect(h.requests[0].context.messages[0].content).not.toContain("### <topic name>");
+		h.branch.push({
+			id: "cmpN",
+			type: "compaction",
+			summary: c.summary,
+			firstKeptEntryId: c.firstKeptEntryId,
+			details: c.details,
+		});
+		await h.fire("session_compact", {});
+		await h.fire("before_agent_start", { messageType: "user", prompt: "x", systemPromptOptions: { sections: {} } });
+		expect(h.activeTools()).not.toContain("protocol_state");
+		expect(h.activeTools()).toContain("protocol_read");
+	});
 
 	it("folds older turns into the state of work and stores it", async () => {
 		h = harness(["STATE A: terrain exists [T2]."], tiered);

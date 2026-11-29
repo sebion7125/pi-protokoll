@@ -73,4 +73,20 @@ if grep -q "append a protocol block" "$TMP/requests.log"; then echo "FAIL (defau
 grep -q "look it up instead of guessing" "$TMP/requests.log" || { echo "FAIL (defaults): session note missing from the prompt" >&2; exit 1; }
 own="$(grep -c '"protokoll":true' "$session" || true)"
 [[ "$own" -ge 1 ]] || { echo "FAIL (defaults): no compaction written by the extension" >&2; exit 1; }
-echo "OK: Pi $("$PI" --version) – inline: $inline_own compaction(s), switch note delivered without touching the prompt; defaults: $own compaction(s), protocols asked afterwards, no format in the prompt, session note present"
+defaults_own="$own"
+
+# third pass: topic focus with autoload – sections in the state, cold topics as one line,
+# protocol_state declared, and a prompt about a cold topic gets its state as a message
+rm -rf "$TMP/agent/sessions" "$TMP/work"/* "$TMP/requests.log"
+echo '{ "detailMaxTokens": 1200, "statusMaxTokens": 900, "keepRecentTurns": 1, "userMessageMaxChars": 400, "topicFocus": true, "topicAutoload": true }' >"$TMP/agent/protokoll.json"
+run "question 1 $filler"
+for i in $(seq 2 12); do run --continue "question $i $filler"; done
+run --continue "how does the alpha topic work"
+session="$(ls -t "$TMP"/agent/sessions/*/*.jsonl | head -1)"
+grep -q '"topic":\["stub topic"\]' "$session" || { echo "FAIL (topics): protocols without topic" >&2; exit 1; }
+grep -q '"cold":\[' "$session" || { echo "FAIL (topics): no compaction with cold topics" >&2; exit 1; }
+grep -q '"name":"protocol_state"' "$TMP/requests.log" || { echo "FAIL (topics): protocol_state not declared" >&2; exit 1; }
+grep -q '"customType":"protokoll-topics"' "$session" || { echo "FAIL (topics): cold topic not loaded for the prompt" >&2; exit 1; }
+grep -q 'alpha works' <(tail -1 "$TMP/requests.log") || { echo "FAIL (topics): loaded topic did not reach the model" >&2; exit 1; }
+topics_own="$(grep -c '"protokoll":true' "$session" || true)"
+echo "OK: Pi $("$PI" --version) – inline: $inline_own compaction(s), switch note delivered without touching the prompt; defaults: $defaults_own compaction(s), protocols asked afterwards, no format in the prompt, session note present; topics: $topics_own compaction(s), cold topics listed, protocol_state declared, cold topic loaded"

@@ -230,6 +230,27 @@ gelesen wird. Auf einer Engine, deren Cache nur der letzten Anfrage folgt (llama
 liest die Anfrage danach den neuesten Zug dann einmal neu ein. Bis dahin steht der Zug vollständig im
 Kontext und zählt in `/protokoll status` als „ohne Protokoll“.
 
+### Gegenstände (`topicFocus`, experimentell)
+
+Mit `"topicFocus": true` wird die Zustandsbeschreibung nach Gegenständen geführt. Jedes Protokoll
+bekommt eine Zeile `topic:` (ein kurzer Name, den das Modell für alle Züge zum selben Gegenstand
+wiederverwendet), und das Falten schreibt einen Abschnitt pro Gegenstand unter einer Überschrift
+`### <Gegenstand>`. Beim Compacting stehen Abschnitte vollständig in der Zusammenfassung, wenn sie gerade
+geschrieben wurden (sie nennen einen in diesem Durchgang gefalteten Zug), wenn ihre Überschrift einen
+Gegenstand der Züge in der Detailstufe oder im Wortlaut nennt, und in jedem Fall die zwei mit den
+neuesten Zugverweisen. Alle anderen Gegenstände stehen als eine Zeile unter „Other topics“ mit ihrem
+Zugbereich; `protocol_state("<Gegenstand>")` liefert sie vollständig. Gespeichert wird die
+Zustandsbeschreibung immer vollständig, gekürzt wird nur die Anzeige.
+
+Mit zusätzlich `"topicAutoload": true` wird deine Nachricht mit den einzeilig angezeigten Gegenständen
+verglichen: Ein Wort, das zur Überschrift passt, zählt 2, eines, das zu Tags oder Gegenstand eines im
+Abschnitt genannten Zugs passt, zählt 1; nötig sind 2. Bis zu `topicAutoloadMax` solcher Gegenstände
+kommen als Nachricht direkt nach deiner Nachricht in den Kontext, gekennzeichnet als Stand des letzten
+Compactings (neuere Züge haben Vorrang). Die Nachricht bleibt in der Sitzung, davor ändert sich nichts
+(Präfix-Cache); jeder Gegenstand höchstens einmal bis zum nächsten Compacting.
+
+Beides ist standardmäßig aus und noch nicht gemessen; vorher mit `/protokoll recall` vergleichen.
+
 ### Ohne Zustandsbeschreibung (`stateOfWork: false`)
 
 Die Zustandsbeschreibung ist der einzige Teil, den das Modell bei jedem Compacting neu schreibt, und

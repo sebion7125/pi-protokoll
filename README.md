@@ -218,6 +218,9 @@ The German command names of earlier versions (`zeigen`, `anheften`, `lösen`, `a
 | `compaction` | `"protocol"` | `"default"` leaves compaction entirely to Pi |
 | `consolidate` | `true` | run the review of rules and open items |
 | `stateOfWork` | `true` | `false`: no state of work, so no fold requests at compaction (the slowest step) and nothing the model rewrites. The index takes the status budget the text would have had and keeps single lines for more turns; older turns stay reachable through the index and the lookup tools. Earlier summaries written by Pi itself are not merged then. Switching it back on folds the turns that left the detail tier in the meantime |
+| `topicFocus` | `false` | experimental, needs `stateOfWork`: every protocol names its topic (`topic:`), the state of work is written as one `###` section per topic, and the summary shows only the topics of the recent turns in full; every other topic gets one line. `protocol_state` returns any topic in full. The choice is made at compaction only, so the summary does not change in between (prefix cache). See [Topic focus](#topic-focus-experimental) |
+| `topicAutoload` | `false` | with `topicFocus`: a message of yours that names a topic shown as one line gets that topic's full state as a message right after it (append-only, the prefix cache stays valid); each topic at most once between two compactions |
+| `topicAutoloadMax` | `2` | at most this many topics per message |
 | `keepRecentTurns` | `3` | keep this many last turns verbatim … |
 | `keepRecentPercent` | `10` | … but at most this share of the context window |
 | `keepUserMessages` | `true` | your messages verbatim in the detail tier, including the answers a question tool delivered as `custom_message` |
@@ -242,6 +245,25 @@ The whole summary is at most about `detailMaxTokens + statusMaxTokens + 400` tok
 
 **When** to compact is still Pi's decision: `context > contextWindow − compaction.reserveTokens`
 (`~/.pi/agent/settings.json`). Make sure `contextWindow` in `models.json` matches your server.
+
+### Topic focus (experimental)
+
+With `"topicFocus": true` the state of work is kept per topic. Each protocol gets a `topic:` line (a
+short name the model reuses for every turn on the same subject), and the fold writes one section per
+topic under a `### <topic>` heading. At compaction, sections are shown in full when they were just
+written (they mention a turn folded in this pass), when their heading names a topic of the turns in the
+detail tier or kept verbatim, and the two with the newest turn references in any case. All other topics
+appear as one line under "Other topics" with their turn range; `protocol_state("<topic>")` returns
+such a topic in full. The state itself is stored complete, only the summary is shortened.
+
+With `"topicAutoload": true` as well, a user message is compared with the topics that are shown as one
+line: a word of the message that matches the heading counts 2, one that matches a tag or topic of a
+turn the section mentions counts 1, and a topic needs 2. Up to `topicAutoloadMax` such topics are added
+as a message after your message, marked as the state of the last compaction (newer turns take
+precedence). The message stays in the session, so nothing earlier in the context changes; a topic is
+loaded at most once until the next compaction.
+
+Both are off by default and not yet measured; compare with `/protokoll recall` before relying on them.
 
 ### Auxiliary model
 
