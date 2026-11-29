@@ -43,6 +43,8 @@ import {
 	isUnsupportedModelCall,
 	isUserInput,
 	LONG_CHAT_NOTE,
+	lenientLines,
+	lenientStats,
 	loadConfig,
 	lookupLines,
 	lookupTable,
@@ -65,6 +67,7 @@ import {
 	RECALL_QUESTION_CHARS,
 	type RecallItem,
 	type RecallTurnResult,
+	readBlock,
 	recallCandidates,
 	recallExpected,
 	recallJudgePrompt,
@@ -257,18 +260,18 @@ describe("matchKeyLine", () => {
 			"result => x",
 			"result - x",
 		]) {
-			expect(matchKeyLine(line), line).toEqual({ key: "result", value: "x" });
+			expect(matchKeyLine(line), line).toMatchObject({ key: "result", value: "x" });
 		}
 	});
 	it("accepts list markers, emphasis, quotes, headings and multi-word aliases", () => {
-		expect(matchKeyLine("- Result: x")).toEqual({ key: "result", value: "x" });
-		expect(matchKeyLine("2. decision: y")).toEqual({ key: "decision", value: "y" });
-		expect(matchKeyLine("**Result:** x")).toEqual({ key: "result", value: "x" });
-		expect(matchKeyLine("**Result**: x")).toEqual({ key: "result", value: "x" });
-		expect(matchKeyLine('"result": "x",')).toEqual({ key: "result", value: "x" });
-		expect(matchKeyLine("## Open items")).toEqual({ key: "open", value: "" });
-		expect(matchKeyLine("**Files changed**")).toEqual({ key: "files", value: "" });
-		expect(matchKeyLine("files changed: a.ts")).toEqual({ key: "files", value: "a.ts" });
+		expect(matchKeyLine("- Result: x")).toMatchObject({ key: "result", value: "x" });
+		expect(matchKeyLine("2. decision: y")).toMatchObject({ key: "decision", value: "y" });
+		expect(matchKeyLine("**Result:** x")).toMatchObject({ key: "result", value: "x" });
+		expect(matchKeyLine("**Result**: x")).toMatchObject({ key: "result", value: "x" });
+		expect(matchKeyLine('"result": "x",')).toMatchObject({ key: "result", value: "x" });
+		expect(matchKeyLine("## Open items")).toMatchObject({ key: "open", value: "" });
+		expect(matchKeyLine("**Files changed**")).toMatchObject({ key: "files", value: "" });
+		expect(matchKeyLine("files changed: a.ts")).toMatchObject({ key: "files", value: "a.ts" });
 	});
 	it("does not take prose for a key", () => {
 		for (const line of [
@@ -283,14 +286,71 @@ describe("matchKeyLine", () => {
 	});
 });
 
+describe("levels: correct spelling first, risky separators only as a last resort", () => {
+	it("reads a documented block strictly, so values with = or - stay values", () => {
+		const r = readBlock("result: fixed the loop\n- index = 0 was the off-by-one\n- files - see above\nopen: none");
+		expect(r?.level).toBe(0);
+		expect(r?.spelling).toBeUndefined();
+		expect(r?.fields.result).toEqual(["fixed the loop", "index = 0 was the off-by-one", "files - see above"]);
+		expect(r?.fields.index).toEqual([]);
+		expect(r?.fields.files).toEqual([]);
+	});
+	it("allows headings and bold keys next to documented lines", () => {
+		const r = readBlock("result: x\n## Rules\n- tuples only");
+		expect(r?.fields.rule).toEqual(["tuples only"]);
+		expect(r?.level).toBe(1);
+		expect(r?.spelling).toBe("heading");
+	});
+	it("reads a pipe block with pipes, but not with = or -", () => {
+		const r = readBlock("result| fixed\n- index = 0 in the loop\nopen| none");
+		expect(r?.level).toBe(2);
+		expect(r?.spelling).toBe("separator |");
+		expect(r?.example).toBe("result| fixed");
+		expect(r?.fields.result).toEqual(["fixed", "index = 0 in the loop"]);
+		expect(r?.fields.open).toEqual(["none"]);
+	});
+	it("falls back to = only when nothing safer is there", () => {
+		const r = readBlock("result = fixed\nopen = none");
+		expect(r?.level).toBe(3);
+		expect(r?.fields.result).toEqual(["fixed"]);
+		expect(r?.fields.open).toEqual(["none"]);
+	});
+	it("reports nothing for a documented block", () => {
+		expect(readBlock("result: x\nopen: none")).toMatchObject({ level: 0 });
+	});
+});
+
+describe("lenient stats", () => {
+	it("counts lenient protocols per spelling with the first example", () => {
+		const p = (spelling?: string, example = ""): ProtocolEntryData => ({
+			version: 1,
+			userEntryId: "u",
+			turn: 1,
+			source: "inline",
+			...(spelling ? { lenient: { level: 2, spelling, example } } : {}),
+		});
+		const l = lenientStats([
+			p("separator |", "result| a"),
+			p(),
+			p("separator |", "result| b"),
+			p("heading", "## Rules"),
+		]);
+		expect(l.count).toBe(3);
+		expect(l.bySpelling["separator |"]).toEqual({ count: 2, example: "result| a" });
+		expect(lenientLines(l)[0]).toBe(
+			'lenient reads: 3 – separator | 2 (e.g. "result| a"); heading 1 (e.g. "## Rules")',
+		);
+	});
+});
+
 describe("escaped keys", () => {
 	it("reads keys behind Markdown escapes and HTML entities", () => {
-		expect(matchKeyLine("result\\| fixed")).toEqual({ key: "result", value: "fixed" });
-		expect(matchKeyLine("\\*\\*Result:\\*\\* fixed")).toEqual({ key: "result", value: "fixed" });
-		expect(matchKeyLine("\\- result: fixed")).toEqual({ key: "result", value: "fixed" });
-		expect(matchKeyLine("result&#124; fixed")).toEqual({ key: "result", value: "fixed" });
-		expect(matchKeyLine("result&#x7C; fixed")).toEqual({ key: "result", value: "fixed" });
-		expect(matchKeyLine("result -&gt; fixed")).toEqual({ key: "result", value: "fixed" });
+		expect(matchKeyLine("result\\| fixed")).toMatchObject({ key: "result", value: "fixed" });
+		expect(matchKeyLine("\\*\\*Result:\\*\\* fixed")).toMatchObject({ key: "result", value: "fixed" });
+		expect(matchKeyLine("\\- result: fixed")).toMatchObject({ key: "result", value: "fixed" });
+		expect(matchKeyLine("result&#124; fixed")).toMatchObject({ key: "result", value: "fixed" });
+		expect(matchKeyLine("result&#x7C; fixed")).toMatchObject({ key: "result", value: "fixed" });
+		expect(matchKeyLine("result -&gt; fixed")).toMatchObject({ key: "result", value: "fixed" });
 	});
 	it("keeps backslashes in values when the line reads as written", () => {
 		expect(matchKeyLine("rule: escape dots as \\. in regexes")?.value).toBe("escape dots as \\. in regexes");
@@ -1506,8 +1566,9 @@ describe("stats: numbers per compaction", () => {
 		expect(lines.some((l) => l.startsWith("compactions: 3 (protokoll 2, Pi 1; no room 1, failed 0)"))).toBe(true);
 		expect(lines.some((l) => l.includes("before: median 150,000, max 213,451"))).toBe(true);
 		// the branch has no usage data at all
-		expect(lines.at(-2)).toBe("prompt cache: no usage data in this session");
-		expect(lines.at(-1)).toBe("lookups: none – the model has not looked into earlier turns in this session");
+		expect(lines.at(-3)).toBe("prompt cache: no usage data in this session");
+		expect(lines.at(-2)).toBe("lookups: none – the model has not looked into earlier turns in this session");
+		expect(lines.at(-1)).toBe("lenient reads: none (every protocol as documented)");
 		expect(STATS_LEGEND.some((l) => l.startsWith("after total = everything the model sees"))).toBe(true);
 	});
 

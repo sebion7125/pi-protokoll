@@ -309,45 +309,153 @@ export function blockLines(body: string): string[] {
 }
 
 /**
- * Reads one "key: value" line of a protocol block, as tolerant as possible about how it is spelled
- * while still requiring a known key, so that prose does not count as a protocol:
- * - separators `:`, `：` (full width), `|`, `=`, `->`, `=>`, and ` - ` with spaces around it;
- * - list markers (`-`, `*`, `•`, `+`, `1.`), Markdown headings (`## result`), bold or italic
- *   keys (`**Result:**`, `**Result**:`), quoted keys (`"result": "…",`), any letter case;
- * - a heading or a bold key alone on its line opens the key; its values follow on the next lines;
- * - escaped forms (`result\|`, `\*\*Result:\*\*`, `&#124;`), tried only when the line as written has no key.
+ * How far from the documented spelling a key line is. Each block is read at the lowest level at
+ * which it has a key, and only with that level's spellings, so a block written correctly never
+ * reads `index = 0` in a value as a key (see readBlock):
+ * - 0: as documented, `key: value`, optionally after `-`, `*` or `•`;
+ * - 1: same separator, other dress: full-width `：`, `**Result:**`, `"result": …`, `## Result`,
+ *   numbered lists, multi-word names (`open items`), escaped forms (`\*\*Result:\*\*`, `result\:`);
+ * - 2: separators that rarely start a value line: `|`, `->`, `=>`;
+ * - 3: separators common in code and prose, only as a last resort: `=` and ` - `.
  */
-export function matchKeyLine(line: string): { key: Exclude<keyof ProtocolFields, "other">; value: string } | undefined {
-	// as written first, so values keep their backslashes; unescaped only when that finds no key
-	const plain = readKeyLine(line);
-	if (plain) return plain;
-	const unescaped = unescapeProtocolText(line);
-	return unescaped === line ? undefined : readKeyLine(unescaped);
+export type KeyLevel = 0 | 1 | 2 | 3;
+
+export interface KeyLine {
+	key: Exclude<keyof ProtocolFields, "other">;
+	value: string;
+	level: KeyLevel;
+	/** how the line deviates, for the notice and the stats: "separator |", "heading", … ("" at level 0) */
+	spelling: string;
+	/** false for a heading or emphasised key alone on its line */
+	separator: boolean;
 }
 
-function readKeyLine(line: string): { key: Exclude<keyof ProtocolFields, "other">; value: string } | undefined {
+/**
+ * Reads one "key: value" line of a protocol block. A known key is always required, so prose does
+ * not count. `maxLevel` limits the spellings accepted (see KeyLevel). The line is read as written
+ * first, so values keep their backslashes; escaped forms are tried only when that finds no key.
+ */
+export function matchKeyLine(line: string, maxLevel: KeyLevel = 3): KeyLine | undefined {
+	const strict = /^[-*•]?\s*([A-Za-z]+)\s*:\s*(.*)$/.exec(line.trim());
+	const strictKey = strict ? FIELD_ALIASES[strict[1].toLowerCase()] : undefined;
+	if (strict && strictKey) return { key: strictKey, value: strict[2].trim(), level: 0, spelling: "", separator: true };
+	if (maxLevel < 1) return undefined;
+	const plain = readLenientKeyLine(line, maxLevel);
+	if (plain) return plain;
+	const unescaped = unescapeProtocolText(line);
+	if (unescaped === line) return undefined;
+	const r = matchKeyLine(unescaped, maxLevel);
+	return r ? { ...r, level: Math.max(1, r.level) as KeyLevel, spelling: r.spelling || "escaped" } : undefined;
+}
+
+function readLenientKeyLine(line: string, maxLevel: KeyLevel): KeyLine | undefined {
 	let s = line.trim();
 	const heading = /^#{1,6}\s+/.test(s);
+	const numbered = /^(?:\d{1,3}[.)]|\+)\s+/.test(s);
 	s = s.replace(/^(?:#{1,6}\s+|[-*•+]\s+|\d{1,3}[.)]\s+)/, "");
 	const m =
 		/^(\*\*|__|\*|_|")?\s*([A-Za-z][A-Za-z ]{0,24}?)\s*(\*\*|__|\*|_|")?\s*(?:(:|：|\||=>|->|=|\s-\s)\s*(\*\*|__)?\s*(.*)|$)/.exec(
 			s,
 		);
 	if (!m) return undefined;
-	const key = FIELD_ALIASES[m[2].toLowerCase().replace(/\s+/g, " ")];
+	const name = m[2].toLowerCase().replace(/\s+/g, " ");
+	const key = FIELD_ALIASES[name];
 	if (!key) return undefined;
-	if (m[4] === undefined) {
+	const sep = m[4]?.trim();
+	let level: KeyLevel;
+	let spelling: string;
+	if (sep === undefined) {
 		// no separator: only a heading or an emphasised key alone on its line opens a key
 		if (!heading && !(m[1] && m[3] && m[1] !== '"')) return undefined;
-		return { key, value: "" };
+		level = 1;
+		spelling = heading ? "heading" : "emphasised key";
+	} else if (sep === ":" || sep === "：") {
+		level = 1;
+		spelling =
+			sep === "："
+				? "full-width colon"
+				: heading
+					? "heading"
+					: m[1] === '"'
+						? "quoted key"
+						: m[1] || m[3] || m[5]
+							? "emphasised key"
+							: numbered
+								? "numbered"
+								: name.includes(" ")
+									? "multi-word key"
+									: "other dress";
+	} else if (sep === "|" || sep === "->" || sep === "=>") {
+		level = 2;
+		spelling = `separator ${sep}`;
+	} else {
+		level = 3;
+		spelling = `separator ${sep}`;
 	}
+	if (level > maxLevel) return undefined;
+	if (sep === undefined) return { key, value: "", level, spelling, separator: false };
 	let value = (m[6] ?? "").trim();
 	if (m[1] === '"')
 		value = value
 			.replace(/,$/, "")
 			.replace(/^"(.*)"$/, "$1")
 			.trim();
-	return { key, value };
+	return { key, value, level, spelling, separator: true };
+}
+
+export interface ReadBlock {
+	fields: ProtocolFields;
+	/** level the block was read at (0 = as documented) */
+	level: KeyLevel;
+	/** with level > 0: how it deviated and the first line that did */
+	spelling?: string;
+	example?: string;
+}
+
+/**
+ * Reads a block body with the separators of its most regular key line, and never with riskier ones:
+ * the lowest separator level any line reaches decides (dress like headings or bold, level 1, is
+ * always allowed). A block with one documented `key:` line is therefore read without `|`, `=` or
+ * ` - `, so `index = 0` or `files - see above` in a value stay values; a block written only with
+ * `|` gets `|` (and headings), but not `=`. Lines without a key continue the previous key.
+ */
+export function readBlock(body: string): ReadBlock | undefined {
+	const lines = blockLines(body);
+	let sepLevel: KeyLevel | undefined;
+	for (const line of lines) {
+		const m = matchKeyLine(line);
+		if (m?.separator && (sepLevel === undefined || m.level < sepLevel)) sepLevel = m.level;
+	}
+	const maxLevel = Math.max(1, sepLevel ?? 1) as KeyLevel;
+	const fields = emptyFields();
+	let current: keyof ProtocolFields | undefined;
+	let any = false;
+	let deviation: { spelling: string; example: string; level: KeyLevel } | undefined;
+	const push = (k: keyof ProtocolFields, v: string) => {
+		fields[k] = [...(fields[k] ?? []), v];
+	};
+	for (const rawLine of lines) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		const m = matchKeyLine(line, maxLevel);
+		if (m) {
+			if (m.level > 0 && (!deviation || m.level > deviation.level))
+				deviation = { spelling: m.spelling, example: line.slice(0, 60), level: m.level };
+			current = m.key;
+			if (m.value) {
+				push(m.key, m.value);
+				any = true;
+			}
+			continue;
+		}
+		const value = line.replace(/^[-*•]\s*/, "");
+		if (current) push(current, value);
+		else fields.other.push(value);
+		any = true;
+	}
+	if (!any) return undefined;
+	// "open: none" stays in the list: it marks an explicitly empty list (see currentOpenItems)
+	return deviation ? { fields, ...deviation } : { fields, level: 0 };
 }
 
 export function isNoneItem(value: string): boolean {
@@ -659,36 +767,9 @@ export function hideBlocks(original: string, tag: string, streaming: boolean): s
 	return out === markdown ? original.trimEnd() : out.trimEnd();
 }
 
-/** "key: value" lines (spelling as in matchKeyLine); lines without a known key continue the previous key. */
+/** The fields of a block body (see readBlock for how it is read). */
 export function parseBlock(body: string): ProtocolFields | undefined {
-	const fields = emptyFields();
-	let current: keyof ProtocolFields | undefined;
-	let any = false;
-	const push = (k: keyof ProtocolFields, v: string) => {
-		fields[k] = [...(fields[k] ?? []), v];
-	};
-	for (const rawLine of blockLines(body)) {
-		const line = rawLine.trim();
-		if (!line) continue;
-		const m = matchKeyLine(line);
-		if (m) {
-			const key = m.key;
-			current = key;
-			const value = m.value;
-			if (value) {
-				push(key, value);
-				any = true;
-			}
-			continue;
-		}
-		const value = line.replace(/^[-*•]\s*/, "");
-		if (current) push(current, value);
-		else fields.other.push(value);
-		any = true;
-	}
-	if (!any) return undefined;
-	// "open: none" stays in the list: it marks an explicitly empty list (see currentOpenItems)
-	return fields;
+	return readBlock(body)?.fields;
 }
 
 // ============================================================================
@@ -896,6 +977,8 @@ export interface ProtocolEntryData {
 	source: "inline" | "followup" | "backfill" | "missing";
 	fields?: ProtocolFields;
 	raw?: string;
+	/** set when the block deviated from the documented spelling and was read leniently */
+	lenient?: { level: KeyLevel; spelling: string; example: string };
 }
 
 export interface PinEntryData {
@@ -2614,6 +2697,8 @@ export interface StatsTotals {
 	maxima: StatsNumbers;
 	usage: UsageStats;
 	lookups: LookupStats;
+	/** protocols read leniently (deviating spelling), per spelling with the first example */
+	lenient: { count: number; bySpelling: Record<string, { count: number; example: string }> };
 }
 
 export interface SessionStats {
@@ -2694,6 +2779,7 @@ export function sessionStats(branch: PlainEntry[]): SessionStats {
 		maxima,
 		usage: collectUsageStats(branch),
 		lookups: collectLookupStats(branch),
+		lenient: lenientStats(protocols.values()),
 	};
 	return { rows, totals };
 }
@@ -2824,6 +2910,27 @@ export function statsTable(stats: SessionStats): string[] {
 }
 
 /** Session totals and the prompt-cache lines. */
+export function lenientStats(protocols: Iterable<ProtocolEntryData>): StatsTotals["lenient"] {
+	const bySpelling: Record<string, { count: number; example: string }> = {};
+	let count = 0;
+	for (const p of protocols) {
+		if (!p.lenient) continue;
+		count++;
+		const e = bySpelling[p.lenient.spelling];
+		if (e) e.count++;
+		else bySpelling[p.lenient.spelling] = { count: 1, example: p.lenient.example };
+	}
+	return { count, bySpelling };
+}
+
+export function lenientLines(l: StatsTotals["lenient"]): string[] {
+	if (!l.count) return ["lenient reads: none (every protocol as documented)"];
+	const kinds = Object.entries(l.bySpelling)
+		.sort((a, b) => b[1].count - a[1].count)
+		.map(([k, v]) => `${k} ${v.count} (e.g. ${JSON.stringify(v.example)})`);
+	return [`lenient reads: ${l.count} – ${kinds.join("; ")}`];
+}
+
 export function statsTotalsLines(stats: SessionStats): string[] {
 	const t = stats.totals;
 	const rate = t.turns ? Math.round((t.turnsWithProtocol / t.turns) * 100) : 0;
@@ -2839,6 +2946,7 @@ export function statsTotalsLines(stats: SessionStats): string[] {
 		time("took", t.medians.durationMs, t.maxima.durationMs),
 		...usageLines(t.usage),
 		...lookupLines(t.lookups),
+		...lenientLines(t.lenient),
 	];
 }
 
@@ -2862,6 +2970,7 @@ export function statsSummary(stats: SessionStats): string {
 	if (typeof t.medians.summary === "number") parts.push(`summary ${dash(t.medians.summary)}`);
 	parts.push(t.usage.requests ? `cache ${t.usage.cached}/${t.usage.requests}` : "no usage data");
 	parts.push(`${t.lookups.calls.length} lookups`);
+	if (t.lenient.count) parts.push(`${t.lenient.count} read leniently`);
 	return parts.join(" · ");
 }
 

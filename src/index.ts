@@ -88,7 +88,6 @@ import {
 	type ProtocolConfig,
 	type ProtocolEntryData,
 	type ProtocolFields,
-	parseBlock,
 	parseConsolidation,
 	parseModelRef,
 	parseSupplement,
@@ -109,6 +108,7 @@ import {
 	type RecallTotals,
 	type RecallTotalsV1,
 	type RecallTurnResult,
+	readBlock,
 	rebuildRequested,
 	recallCandidates,
 	recallExpected,
@@ -583,7 +583,26 @@ export default function protokoll(pi: ExtensionAPI) {
 	/** Hard off (`/protokoll off --strip`): section and tools really go; soft off keeps both in place. */
 	let strip = false;
 	/** Block found in an answer of the current run, waiting for the end of the run. */
-	let pending = new Map<string, { fields: ProtocolFields; raw: string }>();
+	let pending = new Map<string, { fields: ProtocolFields; raw: string; lenient?: ProtocolEntryData["lenient"] }>();
+	/** a leniently read block was reported in this session */
+	let lenientNoted = false;
+	/** Reads a block body; notes once per session when it had to be read leniently. */
+	const readProtocol = (body: string, ctx: ExtensionContext) => {
+		const r = readBlock(body);
+		if (!r) return undefined;
+		const lenient =
+			r.level > 0 && r.spelling && r.example !== undefined
+				? { level: r.level, spelling: r.spelling, example: r.example }
+				: undefined;
+		if (lenient && !lenientNoted) {
+			lenientNoted = true;
+			ctx.ui.notify(
+				`protokoll: block read leniently (${lenient.spelling}: ${JSON.stringify(lenient.example)}) – stored normally; /protokoll stats counts these`,
+				"info",
+			);
+		}
+		return { fields: r.fields, ...(lenient ? { lenient } : {}) };
+	};
 	const firstLine = (text: string) => {
 		const line = text.split(/\r?\n/).find((l) => l.trim()) ?? "";
 		return JSON.stringify(line.trim().slice(0, 80));
@@ -671,6 +690,7 @@ export default function protokoll(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		pending = new Map();
 		unreadableNoted = false;
+		lenientNoted = false;
 		reload(ctx);
 	});
 
@@ -792,7 +812,7 @@ export default function protokoll(pi: ExtensionAPI) {
 			return undefined;
 		}
 		const reply = await askWithChatContext(ctx, messages, signal, progress);
-		const entry = reply.text && !reply.truncated ? toEntry(turn, reply.text) : undefined;
+		const entry = reply.text && !reply.truncated ? toEntry(turn, reply.text, ctx) : undefined;
 		if (!entry) lastFailure = failureReason(reply, signal);
 		return entry;
 	}
@@ -821,7 +841,7 @@ export default function protokoll(pi: ExtensionAPI) {
 			{ maxTokens: config.backfillMaxTokens, ...(signal ? { signal } : {}), ...reasoningOption() },
 			progress,
 		);
-		const entry = reply.text && !reply.truncated ? toEntry(turn, reply.text) : undefined;
+		const entry = reply.text && !reply.truncated ? toEntry(turn, reply.text, ctx) : undefined;
 		if (!entry) lastFailure = failureReason(reply, signal);
 		return entry;
 	}
@@ -889,17 +909,17 @@ export default function protokoll(pi: ExtensionAPI) {
 		return matchKeyLine(first) ? text : undefined;
 	}
 
-	function toEntry(turn: Turn, text: string): ProtocolEntryData | undefined {
+	function toEntry(turn: Turn, text: string, ctx: ExtensionContext): ProtocolEntryData | undefined {
 		const usable = protocolText(text);
 		if (usable === undefined) return undefined;
-		const fields = parseBlock(usable);
-		if (!fields || (fields.result.length === 0 && fields.decision.length === 0)) return undefined;
+		const read = readProtocol(usable, ctx);
+		if (!read || (read.fields.result.length === 0 && read.fields.decision.length === 0)) return undefined;
 		return {
 			version: 1,
 			userEntryId: turn.userEntryId,
 			turn: turn.number,
 			source: "backfill",
-			fields,
+			...read,
 			raw: usable,
 		};
 	}
@@ -931,10 +951,10 @@ export default function protokoll(pi: ExtensionAPI) {
 				content[i] = { ...part, text: rest };
 				return { message: { ...message, content } };
 			}
-			const fields = parseBlock(body);
+			const read = readProtocol(body, ctx);
 			// keyed by the running turn: a run can span several turns (queued follow-up messages)
 			const turn = collectTurns(plainBranch(ctx)).at(-1);
-			if (fields && turn) pending.set(turn.userEntryId, { fields, raw: body });
+			if (read && turn) pending.set(turn.userEntryId, { ...read, raw: body });
 			if (!config.strip) return;
 			const content = [...parts];
 			content[i] = { ...part, text: rest };
@@ -1013,15 +1033,15 @@ export default function protokoll(pi: ExtensionAPI) {
 			}
 			const text = reply.text ?? "";
 			const usable = protocolText(text);
-			const fields = usable === undefined ? undefined : parseBlock(usable);
+			const read = usable === undefined ? undefined : readProtocol(usable, ctx);
 			if (
 				!reply.truncated &&
 				usable !== undefined &&
-				fields &&
-				(fields.result.length > 0 || fields.decision.length > 0)
+				read &&
+				(read.fields.result.length > 0 || read.fields.decision.length > 0)
 			) {
 				bar.finish(step, true);
-				return { ...base, source: "followup", fields, raw: usable };
+				return { ...base, source: "followup", ...read, raw: usable };
 			}
 			const reason = failureReason(reply, signal);
 			// the model ignored the request: write the block from the transcript right away

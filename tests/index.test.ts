@@ -1083,12 +1083,18 @@ describe("protokoll extension", () => {
 		expect(h.requests.length).toBeGreaterThan(0); // it asks for the protocol instead of guessing one from the quote
 	});
 
-	it("stores a block with pipe separators like a normal one", async () => {
+	it("stores a block with pipe separators like a normal one, marks it lenient and says so once", async () => {
 		const t = await h.turn("fix it", "Done.\n<protocol>\nresult| fixed the trailer\nopen| none\n</protocol>");
 		expect(t.message.content[0].text).toBe("Done.");
 		expect(t.draft?.source).toBe("inline");
 		expect(t.draft?.fields?.result).toEqual(["fixed the trailer"]);
+		expect(t.draft?.lenient).toEqual({ level: 2, spelling: "separator |", example: "result| fixed the trailer" });
 		expect(h.requests.length).toBe(0);
+		const t2 = await h.turn("more", "Done.\n<protocol>\nresult| again\n</protocol>");
+		expect(t2.draft?.lenient?.spelling).toBe("separator |");
+		expect(h.notes.filter((n: any) => String(n.message ?? n).includes("read leniently"))).toHaveLength(1);
+		const t3 = await h.turn("plain", "Done.\n<protocol>\nresult: as documented\n</protocol>");
+		expect(t3.draft?.lenient).toBeUndefined();
 	});
 
 	it("removes a block with unreadable keys, says so once and asks for the protocol again", async () => {
