@@ -280,6 +280,11 @@ with later turns on the same subject. The model still decides whether to read th
 suggested at most once until the next compaction; `/protokoll stats` counts how many suggested turns
 were read in the same turn.
 
+Both the hint message and the topic message ask the model to list in its protocol under `unhelpful:`
+what did not help (`unhelpful: T42, Terrain shader`). Such turns and topics are not offered again for a
+similar message (at least 30 % shared content words with the message they were marked for), but stay
+available for a different one. `/protokoll stats` counts the marks.
+
 ### Auxiliary model
 
 `auxiliaryModel` applies to the extension's own requests only: follow-up, transcript backfill,

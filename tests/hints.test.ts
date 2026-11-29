@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	collectDeadEnds,
 	collectHintStats,
 	collectProtocols,
 	collectTurns,
@@ -9,6 +10,7 @@ import {
 	outdatedNote,
 	type PlainEntry,
 	PROTOCOL_ENTRY,
+	suppressedFor,
 } from "../src/core.ts";
 
 /** A branch of turns, each with a protocol carrying the given fields. */
@@ -131,6 +133,36 @@ describe("lookup hints", () => {
 				stopReason: "toolUse",
 			},
 		});
-		expect(collectHintStats(b)).toEqual({ hinted: 2, read: 1, topicsLoaded: 0 });
+		expect(collectHintStats(b)).toEqual({ hinted: 2, read: 1, topicsLoaded: 0, unhelpful: 0 });
+	});
+});
+
+describe("dead ends", () => {
+	const specs = [
+		...SPECS,
+		{
+			user: "warum flackert der Nebel am Horizont",
+			fields: { result: ["fog banding fixed"], unhelpful: ["T1, Terrain fog"] },
+		},
+	];
+	const branch = session(specs);
+	const turns = collectTurns(branch);
+	const protocols = collectProtocols(branch);
+
+	it("reads turn numbers and topic names from unhelpful", () => {
+		const d = collectDeadEnds(turns, protocols);
+		expect(d).toHaveLength(1);
+		expect([...d[0].turns]).toEqual([1]);
+		expect(d[0].topics).toEqual(["Terrain fog"]);
+	});
+
+	it("suppresses them only for a similar message", () => {
+		const d = collectDeadEnds(turns, protocols);
+		expect([...suppressedFor("flackert der Nebel am Horizont noch", d).turns]).toEqual([1]);
+		expect(suppressedFor("Nebel exponentiell machen", d).turns.size).toBe(0);
+	});
+
+	it("counts them in the stats", () => {
+		expect(collectHintStats(branch).unhelpful).toBe(2);
 	});
 });

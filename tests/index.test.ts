@@ -572,6 +572,22 @@ describe("protokoll extension", () => {
 		expect(hints[0].content).toContain("[T2] r2 (later on the same subject: T5, T28)");
 		await ask("Nebel exponentiell, noch einmal");
 		expect(h.branch.filter((e) => e.customType === "protokoll-hints")).toHaveLength(1);
+		// a turn the model called unhelpful is not suggested again for a similar message, but for another
+		await h.turn(
+			"Nebel flackert exponentiell am Rand",
+			"ok\n<protocol>\nresult: checked\nunhelpful: T2\n</protocol>",
+		);
+		h.branch.push({
+			id: "cmpH2",
+			type: "compaction",
+			summary: c.summary,
+			firstKeptEntryId: c.firstKeptEntryId,
+			details: c.details,
+		});
+		await ask("Nebel flackert exponentiell am Rand wieder");
+		const after = h.branch.filter((e) => e.customType === "protokoll-hints").at(-1) as any;
+		expect(after.details.turns).toEqual([5]);
+		expect(after.content).toContain("unhelpful:");
 		// protocol_read carries the same note
 		const r = await h.tools.get("protocol_read").execute("id", { turns: "2" }, undefined, undefined, h.ctx);
 		expect(r.content[0].text).toContain("Later turns on the same subject: T5, T28");

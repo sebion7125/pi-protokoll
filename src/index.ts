@@ -43,6 +43,7 @@ import {
 	clip,
 	clipMiddle,
 	clipToTokens,
+	collectDeadEnds,
 	collectPins,
 	collectProtocols,
 	collectTurns,
@@ -153,6 +154,7 @@ import {
 	statsTotalsLines,
 	stoppedEarly,
 	supplementPrompt,
+	suppressedFor,
 	switchNoteSeen,
 	systemPromptSection,
 	TOPIC_MESSAGE,
@@ -160,6 +162,7 @@ import {
 	tok,
 	topicAutoloadMessage,
 	topicAutoloadPicks,
+	topicMatches,
 	touchedFiles,
 	turnHasWork,
 	turnTopics,
@@ -808,6 +811,10 @@ export default function protokoll(pi: ExtensionAPI) {
 		}
 		const turns = collectTurns(branch);
 		const protocols = collectProtocols(branch);
+		// topics the model called unhelpful for a similar message are not offered again for it
+		const deadTopics = suppressedFor(event.prompt, collectDeadEnds(turns, protocols)).topics;
+		for (const sec of stateSections(state.narrative).sections)
+			if (deadTopics.some((t) => topicMatches(sec.name, t))) loaded.add(sec.name);
 		const tagsOfTurn = (n: number): string[] => {
 			const t = turns[n - 1];
 			const f = t ? protocols.get(t.userEntryId)?.fields : undefined;
@@ -868,6 +875,8 @@ export default function protokoll(pi: ExtensionAPI) {
 				for (const n of d.turns) if (typeof n === "number") hinted.add(n);
 		}
 		const protocols = collectProtocols(branch);
+		// turns the model called unhelpful for a similar message are not suggested again for it
+		for (const n of suppressedFor(event.prompt, collectDeadEnds(turns, protocols)).turns) hinted.add(n);
 		const hits = hintTurns(event.prompt, turns, protocols, eligible, hinted, config.lookupHintsMax);
 		if (!hits.length) return;
 		const lines = hits.map(({ turn }) => {

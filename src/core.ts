@@ -295,6 +295,8 @@ export interface ProtocolFields {
 	tags?: string[];
 	/** Name of the subject the turn worked on, reused across turns (topicFocus; absent otherwise). */
 	topic?: string[];
+	/** Hinted turns (T42) or loaded topics that did not help this turn (only when something was offered). */
+	unhelpful?: string[];
 	other: string[];
 }
 
@@ -321,6 +323,9 @@ const FIELD_ALIASES: Record<string, Exclude<keyof ProtocolFields, "other">> = {
 	topic: "topic",
 	topics: "topic",
 	subject: "topic",
+	unhelpful: "unhelpful",
+	useless: "unhelpful",
+	"not helpful": "unhelpful",
 	"open items": "open",
 	"open questions": "open",
 	"open points": "open",
@@ -540,6 +545,7 @@ export function emptyFields(): ProtocolFields {
 		index: [],
 		tags: [],
 		topic: [],
+		unhelpful: [],
 		other: [],
 	};
 }
@@ -2497,10 +2503,61 @@ export function hintTurns(
 	return hits.sort((a, b) => b.score - a.score || b.turn.number - a.turn.number).slice(0, max);
 }
 
+const UNHELPFUL_NOTE =
+	"When you write the protocol of this turn, list under unhelpful: what named here did not help with it (turn numbers like T42, topic names); leave the key out when everything was useful or you did not need it.";
+
+export interface DeadEnd {
+	/** the user message of the turn that marked them */
+	prompt: string;
+	turns: Set<number>;
+	topics: string[];
+}
+
+/** What earlier turns marked as unhelpful, with the user message they were offered for. */
+export function collectDeadEnds(turns: Turn[], protocols: Map<string, ProtocolEntryData>): DeadEnd[] {
+	const out: DeadEnd[] = [];
+	for (const t of turns) {
+		const items = (protocols.get(t.userEntryId)?.fields?.unhelpful ?? [])
+			.flatMap(splitList)
+			.filter((x) => !isNoneItem(x));
+		if (!items.length) continue;
+		const nums = new Set<number>();
+		const topics: string[] = [];
+		for (const item of items) {
+			const m = /^\[?T(\d+)\]?$/i.exec(item.trim());
+			if (m) nums.add(Number(m[1]));
+			else topics.push(item.trim());
+		}
+		out.push({ prompt: turnUserText(t.entries, 2000), turns: nums, topics });
+	}
+	return out;
+}
+
+/**
+ * What not to offer again for this message: the turns and topics marked unhelpful for a message
+ * similar to it (content-word similarity at least `threshold`). A dead end for one question stays
+ * open for a different one.
+ */
+export function suppressedFor(
+	prompt: string,
+	deadEnds: DeadEnd[],
+	threshold = 0.3,
+): { turns: Set<number>; topics: string[] } {
+	const turns = new Set<number>();
+	const topics: string[] = [];
+	for (const d of deadEnds) {
+		if (similarity(prompt, d.prompt) < threshold) continue;
+		for (const n of d.turns) turns.add(n);
+		topics.push(...d.topics);
+	}
+	return { turns, topics };
+}
+
 /** The message with lookup hints, one line per turn. */
 export function hintMessage(lines: string[]): string {
 	return [
 		"[pi-protokoll] Earlier turns that may concern this request; they are no longer in the context. protocol_read returns their protocols, protocol_turn the original text. Look only if you need them.",
+		UNHELPFUL_NOTE,
 		...lines,
 	].join("\n");
 }
@@ -2512,6 +2569,8 @@ export interface HintStats {
 	read: number;
 	/** topics loaded by topicAutoload */
 	topicsLoaded: number;
+	/** turns and topics the model marked as unhelpful */
+	unhelpful: number;
 }
 
 /** How the hints and loaded topics of this branch were used. */
@@ -2519,7 +2578,12 @@ export function collectHintStats(branch: PlainEntry[]): HintStats {
 	let hinted = 0;
 	let read = 0;
 	let topicsLoaded = 0;
-	for (const t of collectTurns(branch)) {
+	const turnsAll = collectTurns(branch);
+	const unhelpful = collectDeadEnds(turnsAll, collectProtocols(branch)).reduce(
+		(sum, d) => sum + d.turns.size + d.topics.length,
+		0,
+	);
+	for (const t of turnsAll) {
 		const suggested = new Set<number>();
 		const looked = new Set<number>();
 		for (const e of t.entries) {
@@ -2540,13 +2604,14 @@ export function collectHintStats(branch: PlainEntry[]): HintStats {
 		hinted += suggested.size;
 		for (const n of suggested) if (looked.has(n)) read++;
 	}
-	return { hinted, read, topicsLoaded };
+	return { hinted, read, topicsLoaded, unhelpful };
 }
 
 export function hintLines(h: HintStats): string[] {
 	const out: string[] = [];
 	if (h.hinted) out.push(`lookup hints: ${h.hinted} turns suggested, ${h.read} of them read in the same turn`);
 	if (h.topicsLoaded) out.push(`topics loaded for a message: ${h.topicsLoaded}`);
+	if (h.unhelpful) out.push(`marked unhelpful by the model: ${h.unhelpful}`);
 	return out;
 }
 
@@ -2755,6 +2820,7 @@ export function topicAutoloadPicks(
 export function topicAutoloadMessage(sections: StateSection[], maxTokensEach = 1500): string {
 	return [
 		"[pi-protokoll] State of earlier topics this request may concern, from the session protocol as of the last compaction. Anything newer in this conversation takes precedence; protocol_read returns the turns in brackets.",
+		UNHELPFUL_NOTE,
 		...sections.map((s) => clipToTokens(s.text, maxTokensEach, `rest via protocol_state("${s.name}")`)),
 	].join("\n\n");
 }

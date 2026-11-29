@@ -263,6 +263,11 @@ je eine Indexzeile, mit späteren Zügen zum selben Gegenstand. Ob es nachliest,
 Jeder Zug wird bis zum nächsten Compacting höchstens einmal genannt; `/protokoll stats` zählt, wie viele
 genannte Züge im selben Zug gelesen wurden.
 
+Hinweis- und Gegenstandsnachricht bitten das Modell, im Protokoll unter `unhelpful:` aufzuführen, was
+nicht geholfen hat (`unhelpful: T42, Terrain shader`). Solche Züge und Gegenstände werden bei einer
+ähnlichen Nachricht (mindestens 30 % gemeinsame Inhaltswörter mit der Nachricht, für die sie markiert
+wurden) nicht erneut angeboten, bei einer anderen schon. `/protokoll stats` zählt die Markierungen.
+
 `outdatedNotes` (Standard an): `protocol_read`, `protocol_search` und die Hinweise nennen spätere Züge
 zum selben Gegenstand (gleiches `topic:` oder mindestens zwei gemeinsame Tags), damit ein überholtes
 Protokoll nicht als aktueller Stand gelesen wird.
