@@ -539,6 +539,44 @@ describe("protokoll extension", () => {
 		expect(h.branch.filter((e) => e.customType === "protokoll-topics")).toHaveLength(1);
 	});
 
+	it("lookup hints: turns no longer in the context, once per compaction, with a note on later turns", async () => {
+		h = harness(["STATE [T1]."], { ...tiered, lookupHints: true });
+		await h.fire("session_start", { reason: "startup" });
+		const fog = "\ntags: fog, Nebel, exp2";
+		for (let i = 1; i <= 30; i++) {
+			const about = i === 2 || i === 5 || i === 28;
+			await h.turn(
+				about ? `Nebel exponentiell machen ${i}` : `q${i}`,
+				`a${i}\n<protocol>\nresult: r${i}${about ? fog : `\ntags: t${i}a, t${i}b`}\n</protocol>`,
+			);
+		}
+		const c = (await compact(h)).compaction;
+		h.branch.push({
+			id: "cmpH",
+			type: "compaction",
+			summary: c.summary,
+			firstKeptEntryId: c.firstKeptEntryId,
+			details: c.details,
+		});
+		await h.fire("session_compact", {});
+		const ask = async (prompt: string) => {
+			h.addUser(prompt);
+			await h.fire("before_agent_start", { messageType: "user", prompt, systemPromptOptions: { sections: {} } });
+		};
+		await ask("der Nebel soll exponentiell bleiben");
+		const hints = h.branch.filter((e) => e.customType === "protokoll-hints");
+		expect(hints).toHaveLength(1);
+		// turn 28 is kept verbatim and the newest condensed turns stand in the detail tier: only 2 and 5 are suggested
+		expect(c.details.condensedTurns - c.details.detailTurns).toBeGreaterThanOrEqual(5);
+		expect((hints[0] as any).details.turns).toEqual([5, 2]);
+		expect(hints[0].content).toContain("[T2] r2 (later on the same subject: T5, T28)");
+		await ask("Nebel exponentiell, noch einmal");
+		expect(h.branch.filter((e) => e.customType === "protokoll-hints")).toHaveLength(1);
+		// protocol_read carries the same note
+		const r = await h.tools.get("protocol_read").execute("id", { turns: "2" }, undefined, undefined, h.ctx);
+		expect(r.content[0].text).toContain("Later turns on the same subject: T5, T28");
+	});
+
 	it("topic focus off: no topic line, no sections, no protocol_state", async () => {
 		h = harness(["STATE A [T2]."], tiered);
 		await h.fire("session_start", { reason: "startup" });

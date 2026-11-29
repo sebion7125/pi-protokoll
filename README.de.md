@@ -251,6 +251,22 @@ Compactings (neuere Züge haben Vorrang). Die Nachricht bleibt in der Sitzung, d
 
 Beides ist standardmäßig aus und noch nicht gemessen; vorher mit `/protokoll recall` vergleichen.
 
+### Nachschlagehinweise (`lookupHints`, experimentell)
+
+Mit `"lookupHints": true` wird jede deiner Nachrichten mit den Zügen verglichen, die nicht mehr im
+Kontext stehen: älter als die Detailstufe des letzten Compactings, nicht angeheftet. Ein Zug braucht
+mindestens zwei verschiedene Wörter deiner Nachricht (ab 3 Buchstaben; gleiche erste 5 Buchstaben zählen
+als Treffer) in Nutzernachricht, Protokoll oder Indexzeile; Wörter in seinen Tags oder seinem Gegenstand
+zählen doppelt. Wörter, die in mehr als 30 % dieser Züge vorkommen (ab 10 Zügen), zählen nicht, damit der
+Projektname nicht auf alles verweist. Bis zu `lookupHintsMax` Züge kommen als eine Nachricht nach deiner,
+je eine Indexzeile, mit späteren Zügen zum selben Gegenstand. Ob es nachliest, entscheidet das Modell.
+Jeder Zug wird bis zum nächsten Compacting höchstens einmal genannt; `/protokoll stats` zählt, wie viele
+genannte Züge im selben Zug gelesen wurden.
+
+`outdatedNotes` (Standard an): `protocol_read`, `protocol_search` und die Hinweise nennen spätere Züge
+zum selben Gegenstand (gleiches `topic:` oder mindestens zwei gemeinsame Tags), damit ein überholtes
+Protokoll nicht als aktueller Stand gelesen wird.
+
 ### Ohne Zustandsbeschreibung (`stateOfWork: false`)
 
 Die Zustandsbeschreibung ist der einzige Teil, den das Modell bei jedem Compacting neu schreibt, und

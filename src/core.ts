@@ -70,6 +70,20 @@ export interface ProtocolConfig {
 	topicAutoload: boolean;
 	/** At most this many topics added per user message by topicAutoload. */
 	topicAutoloadMax: number;
+	/**
+	 * Lookup hints: a user message that matches turns no longer in the context (older than the detail
+	 * tier) gets one line per such turn as a message after it, so the model knows where to look; it
+	 * still decides whether to read them. Append-only (prefix cache); each turn at most once between
+	 * two compactions.
+	 */
+	lookupHints: boolean;
+	/** At most this many turns per user message for lookupHints. */
+	lookupHintsMax: number;
+	/**
+	 * protocol_read, protocol_search and lookup hints mark a turn when a later turn worked on the same
+	 * subject (same topic, or at least two shared tags): its protocol may be outdated.
+	 */
+	outdatedNotes: boolean;
 	/** Keep at most this many of the latest turns in full. */
 	keepRecentTurns: number;
 	/** …and at most this share of the context window (percent). The smaller limit wins. */
@@ -133,6 +147,9 @@ export const DEFAULT_CONFIG: ProtocolConfig = {
 	topicFocus: false,
 	topicAutoload: false,
 	topicAutoloadMax: 2,
+	lookupHints: false,
+	lookupHintsMax: 3,
+	outdatedNotes: true,
 	keepRecentTurns: 3,
 	keepRecentPercent: 10,
 	keepUserMessages: true,
@@ -2381,6 +2398,159 @@ export function renderStatus(
 }
 
 // ============================================================================
+// Later turns on the same subject, and lookup hints
+// ============================================================================
+
+/** customType of the message with topics loaded for a user message (topicAutoload). */
+export const TOPIC_MESSAGE = "protokoll-topics";
+/** customType of the message with lookup hints for a user message. */
+export const HINT_MESSAGE = "protokoll-hints";
+
+function subjectTerms(turn: Turn, protocol: ProtocolEntryData | undefined): { topics: string[]; tags: Set<string> } {
+	const f = protocol?.fields;
+	const topics = (f?.topic ?? [])
+		.flatMap((x) => x.split(";"))
+		.map((x) => x.trim())
+		.filter(Boolean);
+	const tags = new Set(
+		(f?.tags ?? [])
+			.flatMap(splitList)
+			.map((x) => norm(x))
+			.filter((x) => x.length >= 3),
+	);
+	return { topics, tags };
+}
+
+/**
+ * Later turns that worked on the same subject as `turn`: same topic, or at least two shared tags.
+ * Newest last, at most `max` (the newest ones).
+ */
+export function laterOnSameSubject(
+	turn: Turn,
+	turns: Turn[],
+	protocols: Map<string, ProtocolEntryData>,
+	max = 5,
+): number[] {
+	const own = subjectTerms(turn, protocols.get(turn.userEntryId));
+	if (!own.topics.length && own.tags.size < 2) return [];
+	const out: number[] = [];
+	for (const t of turns) {
+		if (t.number <= turn.number) continue;
+		const other = subjectTerms(t, protocols.get(t.userEntryId));
+		const sameTopic = own.topics.some((a) => other.topics.some((b) => topicMatches(a, b)));
+		let shared = 0;
+		for (const x of other.tags) if (own.tags.has(x)) shared++;
+		if (sameTopic || shared >= 2) out.push(t.number);
+	}
+	return out.slice(-max);
+}
+
+/** The note added to a turn that later turns may have overtaken; "" when there are none. */
+export function outdatedNote(later: number[]): string {
+	if (!later.length) return "";
+	return `Later turns on the same subject: ${later.map((n) => `T${n}`).join(", ")} – this protocol may be outdated; the state of work and those turns take precedence.`;
+}
+
+/**
+ * Turns a user message may concern, among `eligible` (turn numbers no longer in the context). A turn
+ * counts the distinct content words of the message (at least 3 letters) found in its user message,
+ * protocol and index line; words found in its tags or topic count once more. It needs at least two
+ * distinct words; words found in more than 30 % of the candidates (from 10 candidates on) do not count. Best first, at most `max`; turns in `exclude` are skipped.
+ */
+export function hintTurns(
+	prompt: string,
+	turns: Turn[],
+	protocols: Map<string, ProtocolEntryData>,
+	eligible: Set<number>,
+	exclude: Set<number>,
+	max: number,
+): { turn: Turn; score: number }[] {
+	if (max <= 0 || !eligible.size) return [];
+	const asked = [...contentWords(prompt)].filter((w) => w.length >= 3);
+	if (asked.length < 2) return [];
+	const has = (hay: string[], w: string) => hay.some((h) => wordsMatch(w, h));
+	const docs = turns
+		.filter((t) => eligible.has(t.number))
+		.map((t) => {
+			const f = protocols.get(t.userEntryId)?.fields;
+			const text = [turnUserText(t.entries, 2000), ...(f ? protocolLines(f) : []), ...(f?.index ?? [])].join(" ");
+			return {
+				turn: t,
+				hay: [...contentWords(text)],
+				special: [...contentWords([...(f?.tags ?? []), ...(f?.topic ?? [])].join(" "))],
+			};
+		});
+	// words found in more than 30 % of the candidate turns (the project's name, "shader" in a shader
+	// project) say nothing about which turn is meant
+	const words =
+		docs.length >= 10
+			? asked.filter((w) => docs.filter((d) => has(d.hay, w) || has(d.special, w)).length <= docs.length * 0.3)
+			: asked;
+	if (words.length < 2) return [];
+	const hits: { turn: Turn; score: number }[] = [];
+	for (const d of docs) {
+		if (exclude.has(d.turn.number)) continue;
+		const found = words.filter((w) => has(d.hay, w) || has(d.special, w));
+		if (found.length < 2) continue;
+		hits.push({ turn: d.turn, score: found.length + words.filter((w) => has(d.special, w)).length });
+	}
+	return hits.sort((a, b) => b.score - a.score || b.turn.number - a.turn.number).slice(0, max);
+}
+
+/** The message with lookup hints, one line per turn. */
+export function hintMessage(lines: string[]): string {
+	return [
+		"[pi-protokoll] Earlier turns that may concern this request; they are no longer in the context. protocol_read returns their protocols, protocol_turn the original text. Look only if you need them.",
+		...lines,
+	].join("\n");
+}
+
+export interface HintStats {
+	/** turns suggested by lookup hints */
+	hinted: number;
+	/** of those, read with protocol_read or protocol_turn in the same turn */
+	read: number;
+	/** topics loaded by topicAutoload */
+	topicsLoaded: number;
+}
+
+/** How the hints and loaded topics of this branch were used. */
+export function collectHintStats(branch: PlainEntry[]): HintStats {
+	let hinted = 0;
+	let read = 0;
+	let topicsLoaded = 0;
+	for (const t of collectTurns(branch)) {
+		const suggested = new Set<number>();
+		const looked = new Set<number>();
+		for (const e of t.entries) {
+			const d = (e as PlainEntry & { details?: { turns?: unknown; topics?: unknown } }).details;
+			if (e.type === "custom_message" && e.customType === HINT_MESSAGE && Array.isArray(d?.turns))
+				for (const n of d.turns) if (typeof n === "number") suggested.add(n);
+			if (e.type === "custom_message" && e.customType === TOPIC_MESSAGE && Array.isArray(d?.topics))
+				topicsLoaded += d.topics.length;
+			const m = e.message;
+			if (m?.role === "assistant" && Array.isArray(m.content))
+				for (const b of m.content as Record<string, unknown>[]) {
+					if (b?.type !== "toolCall") continue;
+					const args = (b.arguments ?? {}) as Record<string, unknown>;
+					if (b.name === "protocol_read") for (const n of decodeRanges(String(args.turns ?? ""))) looked.add(n);
+					if (b.name === "protocol_turn" && typeof args.turn === "number") looked.add(args.turn);
+				}
+		}
+		hinted += suggested.size;
+		for (const n of suggested) if (looked.has(n)) read++;
+	}
+	return { hinted, read, topicsLoaded };
+}
+
+export function hintLines(h: HintStats): string[] {
+	const out: string[] = [];
+	if (h.hinted) out.push(`lookup hints: ${h.hinted} turns suggested, ${h.read} of them read in the same turn`);
+	if (h.topicsLoaded) out.push(`topics loaded for a message: ${h.topicsLoaded}`);
+	return out;
+}
+
+// ============================================================================
 // Topic focus: the state of work in sections, hot topics in full, the rest as one line
 // ============================================================================
 
@@ -3008,6 +3178,7 @@ export interface StatsTotals {
 	maxima: StatsNumbers;
 	usage: UsageStats;
 	lookups: LookupStats;
+	hints: HintStats;
 	/** protocols read leniently (deviating spelling), per spelling with the first example */
 	lenient: { count: number; bySpelling: Record<string, { count: number; example: string }> };
 }
@@ -3090,6 +3261,7 @@ export function sessionStats(branch: PlainEntry[]): SessionStats {
 		maxima,
 		usage: collectUsageStats(branch),
 		lookups: collectLookupStats(branch),
+		hints: collectHintStats(branch),
 		lenient: lenientStats(protocols.values()),
 	};
 	return { rows, totals };
@@ -3259,6 +3431,7 @@ export function statsTotalsLines(stats: SessionStats): string[] {
 		time("took", t.medians.durationMs, t.maxima.durationMs),
 		...usageLines(t.usage),
 		...lookupLines(t.lookups),
+		...hintLines(t.hints),
 		...lenientLines(t.lenient),
 	];
 }

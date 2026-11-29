@@ -221,6 +221,9 @@ The German command names of earlier versions (`zeigen`, `anheften`, `lösen`, `a
 | `topicFocus` | `false` | experimental, needs `stateOfWork`: every protocol names its topic (`topic:`), the state of work is written as one `###` section per topic, and the summary shows only the topics of the recent turns in full; every other topic gets one line. `protocol_state` returns any topic in full. The choice is made at compaction only, so the summary does not change in between (prefix cache). See [Topic focus](#topic-focus-experimental) |
 | `topicAutoload` | `false` | with `topicFocus`: a message of yours that names a topic shown as one line gets that topic's full state as a message right after it (append-only, the prefix cache stays valid); each topic at most once between two compactions |
 | `topicAutoloadMax` | `2` | at most this many topics per message |
+| `lookupHints` | `false` | experimental: a message of yours that matches turns no longer in the context (older than the detail tier) gets one line per such turn as a message after it; the model decides whether to read them. Append-only, each turn at most once between two compactions. See [Lookup hints](#lookup-hints-experimental) |
+| `lookupHintsMax` | `3` | at most this many turns per message |
+| `outdatedNotes` | `true` | `protocol_read`, `protocol_search` and lookup hints name later turns on the same subject (same `topic:`, or at least two shared tags), so an overtaken protocol is not taken for the current state |
 | `keepRecentTurns` | `3` | keep this many last turns verbatim … |
 | `keepRecentPercent` | `10` | … but at most this share of the context window |
 | `keepUserMessages` | `true` | your messages verbatim in the detail tier, including the answers a question tool delivered as `custom_message` |
@@ -264,6 +267,18 @@ precedence). The message stays in the session, so nothing earlier in the context
 loaded at most once until the next compaction.
 
 Both are off by default and not yet measured; compare with `/protokoll recall` before relying on them.
+
+### Lookup hints (experimental)
+
+With `"lookupHints": true`, every message you send is compared with the turns that are no longer in the
+context: older than the detail tier of the last compaction, not pinned. A turn needs at least two
+distinct words of your message (3 letters or more; the same first 5 letters count as a match) in its
+user message, protocol or index line; words in its tags or topic count once more. Words that occur in
+more than 30 % of those turns (from 10 turns on) do not count, so the project's name does not hint at
+everything. Up to `lookupHintsMax` turns are added as one message after yours, one index line each,
+with later turns on the same subject. The model still decides whether to read them. Each turn is
+suggested at most once until the next compaction; `/protokoll stats` counts how many suggested turns
+were read in the same turn.
 
 ### Auxiliary model
 

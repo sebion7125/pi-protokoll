@@ -66,20 +66,26 @@ import {
 	foldInputs,
 	foldPrompt,
 	followUpRequest,
+	HINT_MESSAGE,
 	hasProtocolKeys,
 	hasSystemMessage,
 	hideBlocks,
+	hintMessage,
+	hintTurns,
 	hotSections,
 	indexBudget,
+	indexLine,
 	interruptedRequest,
 	isNoneItem,
 	isUnsupportedModelCall,
 	LONG_CHAT_NOTE,
+	laterOnSameSubject,
 	latestFoldState,
 	loadConfig,
 	lookupTable,
 	matchKeyLine,
 	narrativeBudget,
+	outdatedNote,
 	PIN_ENTRY,
 	type PinEntryData,
 	type PlainEntry,
@@ -149,6 +155,7 @@ import {
 	supplementPrompt,
 	switchNoteSeen,
 	systemPromptSection,
+	TOPIC_MESSAGE,
 	type Turn,
 	tok,
 	topicAutoloadMessage,
@@ -193,8 +200,6 @@ const TOOL_NAME = "protocol_turn";
 const SEARCH_TOOL = "protocol_search";
 const READ_TOOL = "protocol_read";
 const STATE_TOOL = "protocol_state";
-/** customType of the message that carries topics loaded for a user message (topicAutoload). */
-const TOPIC_MESSAGE = "protokoll-topics";
 /** Fixed text of the summary around the tiers (header, section titles). */
 const SUMMARY_OVERHEAD = 400;
 /** Share of the narrative budget that the model is told to aim for. */
@@ -823,6 +828,59 @@ export default function protokoll(pi: ExtensionAPI) {
 				content: topicAutoloadMessage(picks.map((p) => p.section)),
 				display: true,
 				details: { topics: picks.map((p) => p.section.name), scores: picks.map((p) => p.score) },
+			},
+		};
+	});
+
+	/**
+	 * lookupHints: one line per earlier turn that the user message may concern and that is no longer in
+	 * the context (older than the detail tier of the last compaction), as a message after the user
+	 * message. Append-only (prefix cache); each turn at most once between two compactions.
+	 */
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (!enabled || !compacted || event.messageType !== "user" || !config.lookupHints) return;
+		const branch = plainBranch(ctx);
+		let at = -1;
+		branch.forEach((e, i) => {
+			if (e.type === "compaction") at = i;
+		});
+		if (at < 0) return;
+		const cmp = branch[at] as PlainEntry & {
+			firstKeptEntryId?: string;
+			details?: { protokoll?: boolean; detailTurns?: number };
+		};
+		const firstKept = branch.findIndex((e) => e.id === cmp.firstKeptEntryId);
+		const turns = collectTurns(branch);
+		const condensed = turns.filter((t) => t.index < (firstKept < 0 ? at : firstKept));
+		// the newest condensed turns stand in the summary in detail, pinned ones in full
+		const inDetail = cmp.details?.protokoll ? (cmp.details.detailTurns ?? 0) : 0;
+		const pins = collectPins(branch);
+		const eligible = new Set(
+			condensed
+				.slice(0, Math.max(0, condensed.length - inDetail))
+				.filter((t) => !pins.has(t.userEntryId))
+				.map((t) => t.number),
+		);
+		const hinted = new Set<number>();
+		for (const e of branch.slice(at + 1)) {
+			const d = (e as PlainEntry & { details?: { turns?: unknown } }).details;
+			if (e.type === "custom_message" && e.customType === HINT_MESSAGE && Array.isArray(d?.turns))
+				for (const n of d.turns) if (typeof n === "number") hinted.add(n);
+		}
+		const protocols = collectProtocols(branch);
+		const hits = hintTurns(event.prompt, turns, protocols, eligible, hinted, config.lookupHintsMax);
+		if (!hits.length) return;
+		const lines = hits.map(({ turn }) => {
+			const later = config.outdatedNotes ? laterOnSameSubject(turn, turns, protocols, 3) : [];
+			const note = later.length ? ` (later on the same subject: ${later.map((n) => `T${n}`).join(", ")})` : "";
+			return `${indexLine(turn, protocols.get(turn.userEntryId), 140)}${note}`;
+		});
+		return {
+			message: {
+				customType: HINT_MESSAGE,
+				content: hintMessage(lines),
+				display: true,
+				details: { turns: hits.map((h) => h.turn.number), scores: hits.map((h) => h.score) },
 			},
 		};
 	});
@@ -1899,6 +1957,8 @@ export default function protokoll(pi: ExtensionAPI) {
 				for (const r of f.revoke) lines.push(`Revoked: ${r}`);
 				for (const o of f.other) lines.push(`Note: ${o}`);
 				if (f.tags?.length) lines.push(`Tags: ${f.tags.join(", ")}`);
+				const note = config.outdatedNotes ? outdatedNote(laterOnSameSubject(turn, turns, protocols)) : "";
+				if (note) lines.push(note);
 			}
 			parts.push(lines.join("\n"));
 		}
@@ -1918,7 +1978,16 @@ export default function protokoll(pi: ExtensionAPI) {
 		const max = Math.min(limit ?? config.searchMaxResults, config.searchMaxResults);
 		const hits = searchTurns(branch, query, max);
 		if (!hits.length) return { text: `No turn matches "${query}".`, details: { hits: 0 } };
-		const text = clipToTokens(hits.map((h) => h.text).join("\n\n"), 3000, "more hits cut; refine the query");
+		const turns = collectTurns(branch);
+		const protocols = collectProtocols(branch);
+		const withNote = (h: { turn: number; text: string }) => {
+			const turn = turns[h.turn - 1];
+			const later = config.outdatedNotes && turn ? laterOnSameSubject(turn, turns, protocols) : [];
+			return later.length
+				? `${h.text}\n  later on the same subject: ${later.map((n) => `T${n}`).join(", ")}`
+				: h.text;
+		};
+		const text = clipToTokens(hits.map(withNote).join("\n\n"), 3000, "more hits cut; refine the query");
 		return { text, details: { hits: hits.length } };
 	}
 
@@ -1982,6 +2051,14 @@ export default function protokoll(pi: ExtensionAPI) {
 	pi.registerMarkdownTransformer((markdown, context) =>
 		enabled && context.messageType === "assistant" ? hideBlocks(markdown, config.tag, context.isStreaming) : markdown,
 	);
+
+	pi.registerMessageRenderer<{ turns?: number[] }>(HINT_MESSAGE, (message, { expanded }, theme) => {
+		const turns = message.details?.turns ?? [];
+		const head = `▸ protokoll: lookup hints – ${turns.map((n) => `T${n}`).join(", ") || "?"}`;
+		if (!expanded) return new Text(theme.fg("dim", head), 1, 0);
+		const body = typeof message.content === "string" ? message.content : contentText(message.content);
+		return new Text(theme.fg("dim", `${head}\n${body}`), 1, 0);
+	});
 
 	pi.registerMessageRenderer<{ topics?: string[] }>(TOPIC_MESSAGE, (message, { expanded }, theme) => {
 		const topics = message.details?.topics ?? [];
