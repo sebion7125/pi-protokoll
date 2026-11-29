@@ -59,8 +59,12 @@ mit ihnen arbeitet; ihr Text bleibt mit `keepUserMessages` im Wortlaut erhalten.
    oder Satz zitiertes Tag wird nicht angefasst, und die Zugnummer vergibt die Erweiterung. Schlüssel
    werden stufenweise gelesen, von `key: value` wie dokumentiert bis zu toleranten Schreibweisen
    (siehe `/protokoll stats`).
-3. **Der Systemprompt** sagt einmal, was das Modell über die Länge einer Sitzung wissen kann (siehe
-   *Bekannte Grenzen*).
+3. **Der Systemprompt** bekommt in beiden Modi einen festen Abschnitt (`session_context`): Die Sitzung
+   wird aus Protokollen kompaktiert und kann fast beliebig lange laufen, das Modell kennt den Füllstand
+   seines Kontexts nicht (siehe *Bekannte Grenzen*), und sobald ältere Züge kompaktiert sind, soll es
+   einen Wert, eine Entscheidung, eine Regel oder einen Wortlaut, der nicht mehr vollständig sichtbar
+   ist, mit den Nachschlagewerkzeugen holen statt zu raten. Der Text ändert sich innerhalb einer
+   Sitzung nie.
 4. **Zug abgebrochen** (Esc, Fehler, Ausgabelimit). Deine nächste Nachricht geht sofort raus. Der
    abgebrochene Zug bekommt sein Protokoll beim nächsten Compacting (`interruptedProtocol:
    "compaction"`) oder am Ende des nächsten Zugs (`"next-turn"`), jeweils aus dem Chatkontext **bis

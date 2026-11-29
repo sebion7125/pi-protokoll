@@ -180,6 +180,8 @@ import {
 } from "./questions.ts";
 
 const SECTION_KEY = "session_protocol";
+/** The section about how the session works (LONG_CHAT_NOTE), in both modes. */
+const CONTEXT_KEY = "session_context";
 const TOOL_NAME = "protocol_turn";
 const SEARCH_TOOL = "protocol_search";
 const READ_TOOL = "protocol_read";
@@ -652,7 +654,7 @@ export default function protokoll(pi: ExtensionAPI) {
 	};
 
 	/** The fixed text of the section. It must never change afterwards: every edit costs all running sessions their prefix cache once. */
-	const sectionText = () => `${systemPromptSection(config)}\n\n${LONG_CHAT_NOTE}`;
+	const sectionText = () => systemPromptSection(config);
 
 	/** Sections the model currently has in its prompt. */
 	const projectedMessages = (ctx: ExtensionContext): ProjectedMessage[] =>
@@ -708,9 +710,28 @@ export default function protokoll(pi: ExtensionAPI) {
 		}
 		showResult(ctx, undefined);
 
+		// how the session works and when to look things up: in both modes while the extension is on; a soft
+		// off keeps the text the model already has (cache), a strip takes it out with the tools
+		{
+			const projected = projectedMessages(ctx);
+			const sections = currentSections(projected);
+			const had = sections[CONTEXT_KEY] !== undefined;
+			// a session that ran without the extension keeps its prefix when it is switched on mid-way (the
+			// rules come as a message then); everything else gets the note: the first run of a session, a
+			// session that already had it, and one the extension already worked in (an update or a mode
+			// switch changes the prompt once anyway)
+			const welcome =
+				had ||
+				!hasSystemMessage(projected) ||
+				sectionKnownToBranch(plainBranch(ctx), CONTEXT_KEY) ||
+				collectProtocols(plainBranch(ctx)).size > 0;
+			if ((enabled && welcome) || (had && !strip)) event.systemPromptOptions.sections[CONTEXT_KEY] = LONG_CHAT_NOTE;
+			else delete event.systemPromptOptions.sections[CONTEXT_KEY];
+		}
+
 		if (!config.inline) {
-			// afterwards-only mode: the model never reads anything about the protocol. The block is
-			// requested after the final answer (agent_before_settle), so no section and no switch notes.
+			// afterwards-only mode: the model never reads anything about the protocol format. The block is
+			// requested after the final answer (agent_before_settle), so no format section and no switch notes.
 			delete event.systemPromptOptions.sections[SECTION_KEY];
 			return;
 		}

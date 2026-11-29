@@ -20,7 +20,7 @@ createServer((req, res) => {
 	req.on("end", () => {
 		appendFileSync(log, `${body}\n`);
 		res.writeHead(200, { "content-type": "text/event-stream" });
-		const asked = body.includes("session_protocol") || body.includes("session protocol");
+		const asked = body.includes("append a protocol block") || body.includes("Output only the <protocol> block");
 		res.write(chunk({ role: "assistant", content: asked ? text : plain }));
 		res.write(chunk({}, "stop"));
 		res.end("data: [DONE]\n\n");

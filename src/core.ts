@@ -522,20 +522,34 @@ export function systemPromptSection(config: ProtocolConfig): string {
 }
 
 /**
- * Fixed text about the length of a session. The model has no readout of its context fill level and
- * invents one now and then, which leads to advice to start a fresh chat. States the facts and the
- * allowed behaviour instead of forbidding a hallucination. Part of the chat's system prompt, so the
- * text must not change once released (prefix cache); requests that only ask for a block leave it out.
+ * Fixed section about how this session works, in the chat's system prompt in both modes (`inline` or
+ * not) while the extension is on:
+ * - the model has no readout of its context fill level and invents one now and then, which leads to
+ *   advice to start a fresh chat; the note states the facts and the allowed behaviour instead;
+ * - older turns are compacted into a session protocol, and the lookup tools exist from then on; the
+ *   model rarely looks anything up on its own (5 calls in 224 turns in one long session), so the note
+ *   says when to: for a value, decision, rule or wording that is no longer visible in full.
+ * Worded conditionally ("once older turns have been compacted"), because the tools are declared only
+ * after the first compaction and the text must never change within a session (prefix cache).
+ * Requests that only ask for a block leave it out.
  */
 export const LONG_CHAT_NOTE = [
-	"Context: Unless this turn explicitly gives you a fill level or a session",
-	"recommendation from the harness or an extension, you have no information about",
-	"how full your context is. In that case never state or estimate a fill level,",
+	"Session context: This session is compacted automatically from per-turn protocols,",
+	"so it can run almost indefinitely. Unless this turn explicitly gives you a fill",
+	"level or a session recommendation from the harness or an extension, you have no",
+	"information about how full your context is: never state or estimate a fill level,",
 	"never claim you were told to start a new session, and never stop work for that",
-	"reason. Older turns are compacted automatically from the protocol blocks, so",
-	"this session can run almost indefinitely. Suggest a fresh session only if the",
-	"user asks or you can name a concrete, verifiable reason (e.g. the same error",
-	"recurring after repeated corrections) — the user decides.",
+	"reason. Suggest a fresh session only if the user asks or you can name a concrete,",
+	"verifiable reason (e.g. the same error recurring after repeated corrections) — the",
+	"user decides.",
+	"",
+	"Once older turns have been compacted, they appear as a session protocol: the state",
+	"of work, an index of older turns and the latest turns in detail. Details are left",
+	"out there. From then on the tools protocol_search, protocol_read and protocol_turn",
+	"are available. When you need a value, a decision, a rule or the exact wording from",
+	"a turn that is no longer visible in full, look it up instead of guessing or",
+	"inferring it from the summary. Whatever is still visible in the conversation needs",
+	"no lookup.",
 ].join("\n");
 
 export const FOLLOW_UP_PROMPT = (tag: string) =>

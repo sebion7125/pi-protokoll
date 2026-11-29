@@ -55,8 +55,11 @@ start the turn that works with them, and their text is kept verbatim with `keepU
    (`▸ protocol turn 7: …`), a tag quoted in code, a blockquote or a sentence is left alone, and the
    extension numbers the turns, not the model. Keys are read in steps, from the documented
    `key: value` to lenient spellings (see `/protokoll stats`).
-3. **The system prompt** states once what the model can and cannot know about the length of a session
-   (see *Known limits*).
+3. **The system prompt** gets one fixed section in both modes (`session_context`): the session is
+   compacted from protocols and can run almost indefinitely, the model has no readout of its context
+   fill level (see *Known limits*), and once older turns are compacted it should look up a value,
+   decision, rule or wording that is no longer visible in full with the lookup tools instead of
+   guessing. The text never changes within a session.
 4. **Turn interrupted** (Esc, error, output limit). Your next message goes out right away. The
    interrupted turn gets its protocol at the next compaction (`interruptedProtocol: "compaction"`) or at
    the end of the next turn (`"next-turn"`), in both cases from the chat context **up to and including

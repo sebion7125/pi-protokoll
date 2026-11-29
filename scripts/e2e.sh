@@ -69,7 +69,8 @@ run "question 1 $filler"
 for i in $(seq 2 8); do run --continue "question $i $filler"; done
 session="$(ls -t "$TMP"/agent/sessions/*/*.jsonl | head -1)"
 grep -q '"source":"followup"' "$session" || { echo "FAIL (defaults): no protocol from the request after the answer" >&2; exit 1; }
-if grep -q "session_protocol" "$TMP/requests.log"; then echo "FAIL (defaults): protocol section in the system prompt" >&2; exit 1; fi
+if grep -q "append a protocol block" "$TMP/requests.log"; then echo "FAIL (defaults): protocol format in the system prompt" >&2; exit 1; fi
+grep -q "look it up instead of guessing" "$TMP/requests.log" || { echo "FAIL (defaults): session note missing from the prompt" >&2; exit 1; }
 own="$(grep -c '"protokoll":true' "$session" || true)"
 [[ "$own" -ge 1 ]] || { echo "FAIL (defaults): no compaction written by the extension" >&2; exit 1; }
-echo "OK: Pi $("$PI" --version) – inline: $inline_own compaction(s), switch note delivered without touching the prompt; defaults: $own compaction(s), protocols asked afterwards, nothing in the prompt"
+echo "OK: Pi $("$PI" --version) – inline: $inline_own compaction(s), switch note delivered without touching the prompt; defaults: $own compaction(s), protocols asked afterwards, no format in the prompt, session note present"

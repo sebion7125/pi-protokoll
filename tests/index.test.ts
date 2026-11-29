@@ -280,7 +280,8 @@ describe("protokoll extension", () => {
 	it("adds the prompt section, and declares the lookup tools only once a compaction exists", async () => {
 		const { sections } = await h.turn("hi", "Hello.\n<protocol>\nresult: greeted\n</protocol>");
 		expect(sections.session_protocol).toContain("<protocol>");
-		expect(sections.session_protocol).toContain("you have no information about");
+		expect(sections.session_context).toContain("information about how full your context is");
+		expect(sections.session_context).toContain("look it up instead of guessing");
 		// nothing to look up while every turn is still in the context
 		for (const name of ["protocol_turn", "protocol_read", "protocol_search"])
 			expect(h.activeTools()).not.toContain(name);
@@ -368,9 +369,10 @@ describe("protokoll extension", () => {
 	it("does nothing after /protokoll aus and leaves the prompt untouched", async () => {
 		await h.turn("first", "A\n<protocol>result: first</protocol>");
 		const promptBefore = h.promptText();
+		const sectionBefore = h.modelSections().session_protocol;
 		await h.commands.get("protokoll").handler("aus", h.ctx);
 		const { sections, message, draft } = await h.turn("q", "A\n<protocol>result: x</protocol>");
-		expect(sections.session_protocol).toBe(promptBefore); // same text, so Pi sends no patch
+		expect(sections.session_protocol).toBe(sectionBefore); // same text, so Pi sends no patch
 		expect(h.promptText()).toBe(promptBefore); // the prefix stays byte for byte
 		expect(message.content[0].text).toContain("<protocol>");
 		expect(draft).toBeUndefined();
@@ -595,6 +597,17 @@ describe("protokoll extension", () => {
 		expect(h.switchNotes().length).toBe(1); // no second note in the next runs
 	});
 
+	it("adds the session note once to a session the extension already worked in (update), but not to one switched on mid-way", async () => {
+		// a session with protocols whose prompt has no note yet, as after updating from 0.9.14
+		await h.turn("first", "A\n<protocol>result: first</protocol>");
+		for (const e of h.branch) {
+			const m = e.message as { role?: string; sections?: Record<string, unknown> } | undefined;
+			if (m?.role === "system" && m.sections) delete m.sections.session_context;
+		}
+		const { sections } = await h.turn("second", "B\n<protocol>result: second</protocol>");
+		expect(sections.session_context).toContain("Session context");
+	});
+
 	describe("afterwards-only mode (inline: false)", () => {
 		const block = (result: string) => `<protocol>\nresult: ${result}\n</protocol>`;
 
@@ -603,7 +616,8 @@ describe("protokoll extension", () => {
 			await h.fire("session_start", { reason: "startup" });
 			const first = await h.turn("hi", "Hello."); // the model never saw the format, so no block
 			expect(first.sections.session_protocol).toBeUndefined();
-			expect(h.promptText()).not.toContain("protocol");
+			expect(h.promptText()).not.toContain("<protocol>"); // no format …
+			expect(first.sections.session_context).toContain("Session context"); // … but how the session works
 			expect(first.draft?.source).toBe("followup");
 			expect(first.draft?.fields?.result).toEqual(["first"]);
 
@@ -666,13 +680,14 @@ describe("protokoll extension", () => {
 		await h.turn("first", "A\n<protocol>result: first</protocol>");
 		await h.commands.get("protokoll").handler("off", h.ctx);
 		const promptBefore = h.promptText();
+		const sectionBefore = h.modelSections().session_protocol;
 		const note = h.branch.find((e) => e.type === "custom_message")!;
 		addCompaction(h);
 		h.addUser("after the compaction");
 		const r = await h.settle({ role: "assistant", content: [{ type: "text", text: "B" }], stopReason: "stop" });
 		expect(r?.entries ?? []).toEqual([]); // the note still describes the state, so it stays
 		const offRun = await h.turn("next", "C");
-		expect(offRun.sections.session_protocol).toBe(promptBefore); // the carried prompt stays byte for byte
+		expect(offRun.sections.session_protocol).toBe(sectionBefore); // the carried prompt stays byte for byte
 		expect(h.promptText()).toBe(promptBefore);
 		expect(h.branch.filter((e) => e.type === "context_edit").length).toBe(0);
 		expect(note).toBeTruthy();

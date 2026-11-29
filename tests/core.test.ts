@@ -1325,9 +1325,12 @@ describe("index of older turns", () => {
 	});
 
 	it("states the facts about context length instead of leaving them to guesswork", () => {
-		expect(LONG_CHAT_NOTE).toContain("you have no information about");
+		expect(LONG_CHAT_NOTE).toContain("information about how full your context is");
 		expect(LONG_CHAT_NOTE).toContain("never state or estimate a fill level");
-		expect(LONG_CHAT_NOTE).toContain("Suggest a fresh session only if the");
+		expect(LONG_CHAT_NOTE).toContain("Suggest a fresh session only if the user asks");
+		// and when to look things up, worded for the time after the first compaction
+		expect(LONG_CHAT_NOTE).toContain("Once older turns have been compacted");
+		expect(LONG_CHAT_NOTE).toContain("look it up instead of guessing");
 		// the note belongs to the chat prompt, not to the requests that only ask for a block
 		expect(backfillPrompt(DEFAULT_CONFIG, 3, "User: x")).not.toContain(LONG_CHAT_NOTE);
 	});
