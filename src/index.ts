@@ -583,6 +583,12 @@ export default function protokoll(pi: ExtensionAPI) {
 	let strip = false;
 	/** Block found in an answer of the current run, waiting for the end of the run. */
 	let pending = new Map<string, { fields: ProtocolFields; raw: string }>();
+	const firstLine = (text: string) => {
+		const line = text.split(/\r?\n/).find((l) => l.trim()) ?? "";
+		return JSON.stringify(line.trim().slice(0, 80));
+	};
+	/** an unreadable block was reported in this session (once is enough to see the format drift) */
+	let unreadableNoted = false;
 	/** Reason of the last failed backfill, shown to the user. */
 	let lastFailure = "";
 	/** Messages of the running compaction, shown again after Pi has redrawn the chat. */
@@ -663,6 +669,7 @@ export default function protokoll(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		pending = new Map();
+		unreadableNoted = false;
 		reload(ctx);
 	});
 
@@ -901,7 +908,23 @@ export default function protokoll(pi: ExtensionAPI) {
 			const part = parts[i];
 			if (part.type !== "text") continue;
 			const { body, rest } = extractBlock(part.text, config.tag);
-			if (body === undefined || !hasProtocolKeys(body)) continue;
+			if (body === undefined) continue;
+			if (!hasProtocolKeys(body)) {
+				// a block whose keys cannot be read: the TUI hides it anyway, so take it out of the stored
+				// answer too (otherwise RPC/print consumers get it raw); the turn then counts as without a
+				// protocol and the follow-up asks for it again
+				if (!unreadableNoted) {
+					unreadableNoted = true;
+					ctx.ui.notify(
+						`protokoll: found a <${config.tag}> block whose keys could not be read${config.strip ? " – removed from the answer" : ""}, the turn counts as without a protocol. First line: ${firstLine(body)}`,
+						"warning",
+					);
+				}
+				if (!config.strip) return;
+				const content = [...parts];
+				content[i] = { ...part, text: rest };
+				return { message: { ...message, content } };
+			}
 			const fields = parseBlock(body);
 			// keyed by the running turn: a run can span several turns (queued follow-up messages)
 			const turn = collectTurns(plainBranch(ctx)).at(-1);

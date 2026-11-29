@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Protocol keys are read as tolerantly as possible** (#4). Besides `key: value`, a line may use `：` (full width), `|`, `=`, `->`, `=>` or ` - ` as separator, start with a list marker or number, put the key in bold, italics or quotes (`**Result:**`, `"result": "…",`), or be a Markdown heading (`## Open items`) whose values follow on the next lines; a few multi-word names count as well (`open items`, `files changed`, `key decisions`, …). A known key is still required, so prose does not count as a protocol. Reported for `result| …` blocks, which were neither stored nor removed from the answer.
+- **A block whose keys cannot be read is still removed from the stored answer** (with `strip`, the default). The TUI already hid it, but the session file, RPC, print and JSON output kept it raw, so a bridge reading the final message posted it. The turn then counts as without a protocol and the follow-up asks for it again. The first such block per session is reported with its first line, so format drift is visible from inside Pi.
+
 ## 0.9.13 – 2026-11-28
 
 - **Escaped or fenced protocol blocks are recognized.** Some models write the block as `&lt;protocol&gt;…&lt;/protocol&gt;`, `\<protocol\>…\</protocol\>` or with `<\/protocol>`, or wrap the whole block in a code fence at the end of the answer. The block was then not found: it stayed visible in the chat and a follow-up request asked for it again. These forms are now undone before the block is cut out and hidden. A fence is only unwrapped when it ends the answer, holds nothing but the block, and the line before it does not end with a colon ("Example:"), so quoted examples stay as they are. Escaped tags inside code and inside a sentence stay untouched.

@@ -46,6 +46,7 @@ import {
 	loadConfig,
 	lookupLines,
 	lookupTable,
+	matchKeyLine,
 	medianOf,
 	mergeConfig,
 	narrativeBudget,
@@ -241,6 +242,57 @@ describe("escaped and fenced blocks", () => {
 	it("normalizes only what it recognizes", () => {
 		expect(normalizeBlockMarkup("a &lt;b&gt; c", "protocol")).toBe("a &lt;b&gt; c");
 		expect(normalizeBlockMarkup("&lt;PROTOCOL&gt;", "protocol")).toBe("<PROTOCOL>");
+	});
+});
+
+describe("matchKeyLine", () => {
+	it("accepts the separators models drift to", () => {
+		for (const line of [
+			"result: x",
+			"result：x",
+			"result| x",
+			"result = x",
+			"result -> x",
+			"result => x",
+			"result - x",
+		]) {
+			expect(matchKeyLine(line), line).toEqual({ key: "result", value: "x" });
+		}
+	});
+	it("accepts list markers, emphasis, quotes, headings and multi-word aliases", () => {
+		expect(matchKeyLine("- Result: x")).toEqual({ key: "result", value: "x" });
+		expect(matchKeyLine("2. decision: y")).toEqual({ key: "decision", value: "y" });
+		expect(matchKeyLine("**Result:** x")).toEqual({ key: "result", value: "x" });
+		expect(matchKeyLine("**Result**: x")).toEqual({ key: "result", value: "x" });
+		expect(matchKeyLine('"result": "x",')).toEqual({ key: "result", value: "x" });
+		expect(matchKeyLine("## Open items")).toEqual({ key: "open", value: "" });
+		expect(matchKeyLine("**Files changed**")).toEqual({ key: "files", value: "" });
+		expect(matchKeyLine("files changed: a.ts")).toEqual({ key: "files", value: "a.ts" });
+	});
+	it("does not take prose for a key", () => {
+		for (const line of [
+			"Result of the test = 5",
+			"result",
+			"the result: x",
+			"Open the file - then save",
+			"fixed it",
+		]) {
+			expect(matchKeyLine(line), line).toBeUndefined();
+		}
+	});
+});
+
+describe("tolerant blocks", () => {
+	it("parses a block with pipe separators and headings", () => {
+		const f = parseBlock("result| fixed the trailer\nopen| none\n## Rules\n- tuples only");
+		expect(f?.result).toEqual(["fixed the trailer"]);
+		expect(f?.open).toEqual(["none"]);
+		expect(f?.rule).toEqual(["tuples only"]);
+	});
+	it("unwraps a fenced block with pipe separators", () => {
+		const r = extractBlock("Done.\n```\n<protocol>\nresult| x\n</protocol>\n```", "protocol");
+		expect(r.body).toBe("result| x");
+		expect(r.rest).toBe("Done.");
 	});
 });
 

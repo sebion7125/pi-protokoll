@@ -266,7 +266,50 @@ const FIELD_ALIASES: Record<string, Exclude<keyof ProtocolFields, "other">> = {
 	tags: "tags",
 	tag: "tags",
 	keywords: "tags",
+	"open items": "open",
+	"open questions": "open",
+	"open points": "open",
+	"next steps": "open",
+	"key decisions": "decision",
+	"files changed": "files",
+	"changed files": "files",
+	"modified files": "files",
+	"files touched": "files",
+	"index line": "index",
 };
+
+/**
+ * Reads one "key: value" line of a protocol block, as tolerant as possible about how it is spelled
+ * while still requiring a known key, so that prose does not count as a protocol:
+ * - separators `:`, `：` (full width), `|`, `=`, `->`, `=>`, and ` - ` with spaces around it;
+ * - list markers (`-`, `*`, `•`, `+`, `1.`), Markdown headings (`## result`), bold or italic
+ *   keys (`**Result:**`, `**Result**:`), quoted keys (`"result": "…",`), any letter case;
+ * - a heading or a bold key alone on its line opens the key; its values follow on the next lines.
+ */
+export function matchKeyLine(line: string): { key: Exclude<keyof ProtocolFields, "other">; value: string } | undefined {
+	let s = line.trim();
+	const heading = /^#{1,6}\s+/.test(s);
+	s = s.replace(/^(?:#{1,6}\s+|[-*•+]\s+|\d{1,3}[.)]\s+)/, "");
+	const m =
+		/^(\*\*|__|\*|_|")?\s*([A-Za-z][A-Za-z ]{0,24}?)\s*(\*\*|__|\*|_|")?\s*(?:(:|：|\||=>|->|=|\s-\s)\s*(\*\*|__)?\s*(.*)|$)/.exec(
+			s,
+		);
+	if (!m) return undefined;
+	const key = FIELD_ALIASES[m[2].toLowerCase().replace(/\s+/g, " ")];
+	if (!key) return undefined;
+	if (m[4] === undefined) {
+		// no separator: only a heading or an emphasised key alone on its line opens a key
+		if (!heading && !(m[1] && m[3] && m[1] !== '"')) return undefined;
+		return { key, value: "" };
+	}
+	let value = (m[6] ?? "").trim();
+	if (m[1] === '"')
+		value = value
+			.replace(/,$/, "")
+			.replace(/^"(.*)"$/, "$1")
+			.trim();
+	return { key, value };
+}
 
 export function isNoneItem(value: string): boolean {
 	return /^(none|nothing|-|n\/a|keine|nichts)(\s+(new|further|more|neu|neue|neuen|weitere|weiteren))?(\s+(rules?|items?|vorgaben|punkte))?\.?$/i.test(
@@ -457,11 +500,7 @@ function atLineStart(text: string, pos: number): boolean {
 
 /** True when the text carries at least one known protocol key on a line of its own. */
 export function hasProtocolKeys(text: string): boolean {
-	for (const line of text.split(/\r?\n/)) {
-		const m = /^[-*•]?\s*([A-Za-z]+)\s*:/.exec(line.trim());
-		if (m && FIELD_ALIASES[m[1].toLowerCase()]) return true;
-	}
-	return false;
+	return text.split(/\r?\n/).some((line) => matchKeyLine(line) !== undefined);
 }
 
 function escapeRegExp(s: string): string {
@@ -581,7 +620,7 @@ export function hideBlocks(original: string, tag: string, streaming: boolean): s
 	return out === markdown ? original.trimEnd() : out.trimEnd();
 }
 
-/** "key: value" lines; lines without a known key continue the previous key. */
+/** "key: value" lines (spelling as in matchKeyLine); lines without a known key continue the previous key. */
 export function parseBlock(body: string): ProtocolFields | undefined {
 	const fields = emptyFields();
 	let current: keyof ProtocolFields | undefined;
@@ -592,11 +631,11 @@ export function parseBlock(body: string): ProtocolFields | undefined {
 	for (const rawLine of body.split(/\r?\n/)) {
 		const line = rawLine.trim();
 		if (!line) continue;
-		const m = /^[-*•]?\s*([A-Za-z]+)\s*:\s*(.*)$/.exec(line);
-		const key = m ? FIELD_ALIASES[m[1].toLowerCase()] : undefined;
-		if (m && key) {
+		const m = matchKeyLine(line);
+		if (m) {
+			const key = m.key;
 			current = key;
-			const value = m[2].trim();
+			const value = m.value;
 			if (value) {
 				push(key, value);
 				any = true;

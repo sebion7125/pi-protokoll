@@ -1064,6 +1064,24 @@ describe("protokoll extension", () => {
 		expect(h.requests.length).toBeGreaterThan(0); // it asks for the protocol instead of guessing one from the quote
 	});
 
+	it("stores a block with pipe separators like a normal one", async () => {
+		const t = await h.turn("fix it", "Done.\n<protocol>\nresult| fixed the trailer\nopen| none\n</protocol>");
+		expect(t.message.content[0].text).toBe("Done.");
+		expect(t.draft?.source).toBe("inline");
+		expect(t.draft?.fields?.result).toEqual(["fixed the trailer"]);
+		expect(h.requests.length).toBe(0);
+	});
+
+	it("removes a block with unreadable keys, says so once and asks for the protocol again", async () => {
+		const t = await h.turn("fix it", "Done.\n<protocol>\nwhatever happened here\n</protocol>");
+		expect(t.message.content[0].text).toBe("Done."); // agrees with what the TUI hides
+		expect(t.draft?.source).not.toBe("inline");
+		expect(h.requests.length).toBeGreaterThan(0);
+		expect(h.notes.filter((n: any) => String(n.message ?? n).includes("could not be read"))).toHaveLength(1);
+		await h.turn("again", "Done.\n<protocol>\nstill unreadable\n</protocol>");
+		expect(h.notes.filter((n: any) => String(n.message ?? n).includes("could not be read"))).toHaveLength(1);
+	});
+
 	it("cuts a block written early and keeps the prose after it", async () => {
 		const t = await h.turn("why?", "A\n<protocol>\nresult: early\n</protocol>\nthe answer continues here");
 		expect(t.message.content[0].text).toBe("A\n\nthe answer continues here");
