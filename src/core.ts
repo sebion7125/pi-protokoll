@@ -2419,7 +2419,7 @@ export const TOPIC_MESSAGE = "protokoll-topics";
 /** customType of the message with lookup hints for a user message. */
 export const HINT_MESSAGE = "protokoll-hints";
 
-function subjectTerms(turn: Turn, protocol: ProtocolEntryData | undefined): { topics: string[]; tags: Set<string> } {
+function subjectTerms(protocol: ProtocolEntryData | undefined): { topics: string[]; tags: Set<string> } {
 	const f = protocol?.fields;
 	const topics = (f?.topic ?? [])
 		.flatMap((x) => x.split(";"))
@@ -2444,12 +2444,12 @@ export function laterOnSameSubject(
 	protocols: Map<string, ProtocolEntryData>,
 	max = 5,
 ): number[] {
-	const own = subjectTerms(turn, protocols.get(turn.userEntryId));
+	const own = subjectTerms(protocols.get(turn.userEntryId));
 	if (!own.topics.length && own.tags.size < 2) return [];
 	const out: number[] = [];
 	for (const t of turns) {
 		if (t.number <= turn.number) continue;
-		const other = subjectTerms(t, protocols.get(t.userEntryId));
+		const other = subjectTerms(protocols.get(t.userEntryId));
 		const sameTopic = own.topics.some((a) => other.topics.some((b) => topicMatches(a, b)));
 		let shared = 0;
 		for (const x of other.tags) if (own.tags.has(x)) shared++;
