@@ -235,7 +235,7 @@ The German command names of earlier versions (`zeigen`, `anheften`, `lösen`, `a
 | `pinnedMaxTokens` | `8000` | size limit per pinned turn |
 | `digestMaxTokens` | `1500` | size limit per turn without protocol |
 | `detailMaxTokens` | `30000` | hard limit of the detail tier |
-| `statusMaxTokens` | `8000` | hard limit of the status (at least 800): index ≤ 35 %, rules ≤ 25 %, open items ≤ 15 %, files ≤ 5 %; the state of work gets what they leave, at least 20 %. Too long a state is shortened twice evenly, then cut in the middle, never at the end |
+| `statusMaxTokens` | `8000` | hard limit of the status (at least 800): index ≤ 35 %, rules ≤ 25 %, open items ≤ 15 %, files ≤ 5 %; the state of work gets what they leave, at least 20 %. The length target the model gets follows what it actually writes: generous before anything is measured (60 % of the state's share), then set from the measured overshoot of the previous folds so the answer lands at about 90 % without a shortening pass. Too long a state is shortened once evenly, then cut in the middle, never at the end |
 | `foldChunkTokens` | `12000` | input size per call when folding turns into the state |
 | `searchTool` | `true` | offer `protocol_search` |
 | `searchMaxResults` | `10` | maximum hits |

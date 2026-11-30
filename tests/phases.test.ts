@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { type CompactionStatsRow, phaseLines, phaseTimes } from "../src/core.ts";
+import {
+	type CompactionStatsRow,
+	foldTargetTokens,
+	INITIAL_OVERSHOOT,
+	nextOvershoot,
+	phaseLines,
+	phaseTimes,
+} from "../src/core.ts";
 
 describe("time per phase of a compaction", () => {
 	const steps = [
@@ -52,5 +59,28 @@ describe("time per phase of a compaction", () => {
 		]);
 		expect(old).toHaveLength(1);
 		expect(phaseLines([{ number: 1, by: "Pi" }])).toEqual([]);
+	});
+});
+
+describe("fold length target that follows the model", () => {
+	it("is generous before anything was measured", () => {
+		expect(INITIAL_OVERSHOOT).toBe(1.5);
+		expect(foldTargetTokens(1000, undefined)).toBe(600);
+	});
+
+	it("aims at 90 % of the limit divided by the overshoot, never above 90 %", () => {
+		expect(foldTargetTokens(1000, 1)).toBe(900);
+		expect(foldTargetTokens(1000, 0.8)).toBe(900);
+		expect(foldTargetTokens(1000, 1.2)).toBe(750);
+		// extreme values are clamped
+		expect(foldTargetTokens(1000, 9)).toBe(360);
+	});
+
+	it("smooths the measurements: half old, half new", () => {
+		expect(nextOvershoot(undefined, 900, 600)).toBe(1.5);
+		expect(nextOvershoot(1.5, 600, 600)).toBe(1.25);
+		// a model writing shorter than asked relaxes the target again
+		expect(nextOvershoot(1.25, 450, 600)).toBe(1);
+		expect(nextOvershoot(1.2, 0, 600)).toBe(1.2);
 	});
 });

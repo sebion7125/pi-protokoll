@@ -66,6 +66,7 @@ import {
 	focusNarrative,
 	foldInputs,
 	foldPrompt,
+	foldTargetTokens,
 	followUpRequest,
 	HINT_MESSAGE,
 	hasProtocolKeys,
@@ -87,6 +88,7 @@ import {
 	lookupTable,
 	matchKeyLine,
 	narrativeBudget,
+	nextOvershoot,
 	outdatedNote,
 	PIN_ENTRY,
 	type PinEntryData,
@@ -168,6 +170,7 @@ import {
 	turnHasWork,
 	turnTopics,
 	turnUserText,
+	WORDS_PER_TOKEN,
 } from "./core.ts";
 import {
 	ABSTAIN_ANSWER,
@@ -206,8 +209,6 @@ const READ_TOOL = "protocol_read";
 const STATE_TOOL = "protocol_state";
 /** Fixed text of the summary around the tiers (header, section titles). */
 const SUMMARY_OVERHEAD = 400;
-/** Share of the narrative budget that the model is told to aim for. */
-const NARRATIVE_TARGET = 0.9;
 const STATUS_KEY = "protokoll";
 /** Widget with the result of the last compaction; Pi redraws the chat after a compaction, which removes notifications. */
 const RESULT_KEY = "protokoll-result";
@@ -1531,9 +1532,12 @@ export default function protokoll(pi: ExtensionAPI) {
 		const index = buildIndex(plan.older, protocols, indexBudget(settings, { rules, open, files }));
 		// the narrative gets what index and lists leave of the status budget (at least a fifth)
 		const narrativeTokens = narrativeBudget(settings, { index, rules, open, files });
-		// the model is asked for a state 10 % below the hard limit: it rarely hits a length target
-		// exactly, and the limit itself stays what the settings say
-		const words = Math.max(60, Math.floor(narrativeTokens * NARRATIVE_TARGET * 0.7));
+		// the length target follows what this model actually writes: before any measurement it is
+		// generous (INITIAL_OVERSHOOT), then each fold measures how far the answer overshot and the
+		// next target is set so the answer lands under the limit without a shortening pass
+		let overshoot = plan.previous?.overshoot;
+		const targetTokens = () => foldTargetTokens(narrativeTokens, overshoot);
+		const wordsFor = (tokens: number) => Math.max(60, Math.floor(tokens * WORDS_PER_TOKEN));
 		let newlyFolded = 0;
 		/** turns folded in this pass: the sections that mention them were just written (topic focus) */
 		const justFolded = new Set<number>();
@@ -1559,6 +1563,8 @@ export default function protokoll(pi: ExtensionAPI) {
 				const step = steps[i];
 				if (bar && step) bar.start(step);
 				const prog = bar && step ? { bar, step } : undefined;
+				const target = targetTokens();
+				const words = wordsFor(target);
 				let next = await ask(
 					ctx,
 					foldPrompt(narrative, chunk.text, words, settings.topicFocus),
@@ -1571,17 +1577,19 @@ export default function protokoll(pi: ExtensionAPI) {
 					bar?.skipRest();
 					break; // the rest stays pending and is tried again next time
 				}
-				for (let attempt = 0; attempt < 2 && tok(next) > narrativeTokens && !signal?.aborted; attempt++) {
-					if (bar && step && attempt === 0) step.label += " · shorten";
+				overshoot = nextOvershoot(overshoot, tok(next), target);
+				// at most one shortening pass: a second one costs as much again and rarely saves the
+				// middle cut below
+				if (tok(next) > narrativeTokens && !signal?.aborted) {
+					if (bar && step) step.label += " · shorten";
 					const shorter = await ask(
 						ctx,
-						shortenPrompt(next, words),
+						shortenPrompt(next, wordsFor(targetTokens())),
 						Math.min(8192, narrativeTokens * 2),
 						signal,
 						prog,
 					);
-					if (!shorter || tok(shorter) >= tok(next)) break;
-					next = shorter;
+					if (shorter && tok(shorter) < tok(next)) next = shorter;
 				}
 				if (tok(next) > narrativeTokens) {
 					// cut the middle, not the end: the newest topics and known problems stand last
@@ -1693,6 +1701,7 @@ export default function protokoll(pi: ExtensionAPI) {
 				rules,
 				rulesThrough: Math.max(rulesThrough, lastFinished),
 				...(cold.length ? { cold } : {}),
+				...(overshoot === undefined ? {} : { overshoot: Math.round(overshoot * 1000) / 1000 }),
 			},
 			plan,
 			newlyFolded,

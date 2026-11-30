@@ -1789,6 +1789,36 @@ export interface FoldState {
 	rulesThrough?: number;
 	/** topicFocus: headings of the sections shown as one line in the summary of this compaction. */
 	cold?: string[];
+	/**
+	 * How much longer than asked this model writes the state of work (measured tokens / target
+	 * tokens, smoothed over the folds). Sets the next target so the answer lands under the limit
+	 * without shortening. Absent until the first fold of a version that measures it.
+	 */
+	overshoot?: number;
+}
+
+/** Assumed before anything was measured: generous, so the first folds do not overrun the limit. */
+export const INITIAL_OVERSHOOT = 1.5;
+/** The answer should land at this share of the limit. */
+export const FOLD_AIM = 0.9;
+/** Words per token in the length target the model gets. */
+export const WORDS_PER_TOKEN = 0.7;
+
+/** Target length of a fold in tokens: the aim divided by how much the model overshoots. */
+export function foldTargetTokens(limitTokens: number, overshoot: number | undefined): number {
+	const o = Math.min(2.5, Math.max(0.7, overshoot ?? INITIAL_OVERSHOOT));
+	return Math.floor(limitTokens * Math.min(FOLD_AIM, FOLD_AIM / o));
+}
+
+/**
+ * The overshoot after one more measurement: half the old value, half the new one, so one odd
+ * answer does not swing the target. A model writing shorter than asked lowers it, which relaxes the
+ * target again up to the aim.
+ */
+export function nextOvershoot(previous: number | undefined, answerTokens: number, targetTokens: number): number {
+	if (targetTokens <= 0 || answerTokens <= 0) return previous ?? INITIAL_OVERSHOOT;
+	const measured = Math.min(2.5, Math.max(0.5, answerTokens / targetTokens));
+	return previous === undefined ? measured : (previous + measured) / 2;
 }
 
 export function encodeRanges(numbers: Iterable<number>): string {
