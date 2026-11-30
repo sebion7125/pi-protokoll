@@ -593,6 +593,31 @@ describe("protokoll extension", () => {
 		expect(r.content[0].text).toContain("Later turns on the same subject: T5, T28");
 	});
 
+	it("consolidateEvery: the review runs on every n-th compaction only", async () => {
+		h = harness(["STATE [T1].", "STATE [T1].", "STATE [T1]."], { ...tiered, consolidate: true, consolidateEvery: 2 });
+		await h.fire("session_start", { reason: "startup" });
+		const review = () =>
+			h.requests.filter((r) =>
+				String(r.context.messages[0].content).startsWith("You maintain the protocol of a long working session."),
+			).length;
+		for (let i = 1; i <= 30; i++)
+			await h.turn(`q${i}`, `a${i}\n<protocol>\nresult: r${i}\nrule: keep rule ${i}\n</protocol>`);
+		const first = (await compact(h)).compaction;
+		// first compaction of this extension: 1 % 2 ≠ 0, no review
+		expect(review()).toBe(0);
+		h.branch.push({
+			id: "cmpR1",
+			type: "compaction",
+			summary: first.summary,
+			firstKeptEntryId: first.firstKeptEntryId,
+			details: first.details,
+		});
+		for (let i = 31; i <= 34; i++) await h.turn(`q${i}`, `a${i}\n<protocol>\nresult: r${i}\n</protocol>`);
+		await compact(h);
+		// the second one reviews
+		expect(review()).toBe(1);
+	});
+
 	it("topic focus off: no topic line, no sections, no protocol_state", async () => {
 		h = harness(["STATE A [T2]."], tiered);
 		await h.fire("session_start", { reason: "startup" });
@@ -1378,7 +1403,7 @@ describe("protokoll extension", () => {
 		await h.commands.get("protokoll").handler(`stats --file ${file}`, h.ctx);
 		const md = readFileSync(file, "utf8");
 		expect(md).toContain(
-			"| # | when | by | before | after total | system | summary | kept | took | turns | missing |",
+			"| # | when | by | before | after total | system | summary | kept | took | state | review | other | turns | missing |",
 		);
 		expect(md).toContain("summary = only the text written by the compaction");
 		expect(h.notes.at(-1)).toContain(`stats written: ${file}`);

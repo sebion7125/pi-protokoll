@@ -172,7 +172,7 @@ löschen, sonst lädt die Erweiterung doppelt. `protokoll.json` und alle Sitzung
 | `/protokoll` oder `/protokoll status` | Zustand, Züge, Protokolle, angeheftete Züge, Abdeckung des Stands, Zahl der Compactings |
 | `/protokoll show` | Vorschau der Zusammenfassung (ohne Modellaufruf) |
 | `/protokoll export [datei]` | dasselbe als Markdown-Datei, mit Diagnoseteil: wirksame Konfiguration, alle Compactings, gespeicherter Stand mit geprüften Vorgaben, Tabelle aller Züge, alle Protokolle vollständig |
-| `/protokoll stats [--file <pfad>]` | Zahlen pro Compacting: was der Kontext vor dem Schnitt hielt, was die nächste Anfrage danach trug (Systemprompt, Zusammenfassung, wörtlich behaltene Züge), Dauer der Runde, Zählung der Züge, dazu Sitzungs-Gesamtwerte, die Prompt-Cache-Werte und wie oft das Modell selbst in frühere Züge geschaut hat (`protocol_search`, `protocol_read`, `protocol_turn`, je Werkzeug, mit fehlgeschlagenen Aufrufen); `--file` schreibt die ganze Tabelle als Markdown und listet jeden Abruf mit Zug und Argumenten |
+| `/protokoll stats [--file <pfad>]` | Zahlen pro Compacting: was der Kontext vor dem Schnitt hielt, was die nächste Anfrage danach trug (Systemprompt, Zusammenfassung, wörtlich behaltene Züge), Dauer der Runde und ihre Aufteilung auf Zustandsbeschreibung, Prüflauf und Rest (bei Runden dieser Version mit der Modellausgabe in Token, Antwort und Denken getrennt), Zählung der Züge, dazu Sitzungs-Gesamtwerte, die Prompt-Cache-Werte und wie oft das Modell selbst in frühere Züge geschaut hat (`protocol_search`, `protocol_read`, `protocol_turn`, je Werkzeug, mit fehlgeschlagenen Aufrufen); `--file` schreibt die ganze Tabelle als Markdown und listet jeden Abruf mit Zug und Argumenten |
 | `/protokoll recall [n] [--tools] [--fold] [--seed N] [--file <pfad>]` | misst, was die Zusammenfassung noch weiß: holt n Züge, die den Kontext verlassen haben und in der Zusammenfassung nicht mehr im Detailteil stehen – dort steht das Protokoll wörtlich, eine Frage würde nichts prüfen – (Standard 5, höchstens 20, gleichmäßig über die Sitzung verteilt), fragt nach deren Ergebnis oder Entscheidung – einmal gegen die Zusammenfassung wie sie steht (A), einmal ohne den Stand der Arbeit (B) – und eine Bewertungsanfrage stuft jede Antwort gegen das ein, was das Protokoll notiert hat: correct, partial, unknown oder wrong (wrong = behauptet etwas, das nicht passt – schlimmer als Nichtwissen). Ohne `--tools` tragen die Anfragen keine Werkzeuge, es kann also nur antworten, was die Zusammenfassung selbst hält (versucht eine Antwort trotzdem nachzuschlagen, zählt sie als lookup); mit `--tools` hat das Modell `protocol_search`, `protocol_read` und `protocol_turn` wie in einer echten Sitzung, und der Bericht zählt seine Nachschlagevorgänge |
 | `/protokoll pin N` / `unpin N` | Zug N beim Compacting im vollen Text behalten |
 | `/protokoll on` / `off` | für diese Sitzung ein- oder ausschalten. `off` lässt Prompt und Werkzeugliste byte-genau gleich und nimmt die Regeln mit einer Nachricht zurück (Präfix-Cache bleibt); die Protokollwerkzeuge antworten `pi-protokoll is disabled` |
@@ -230,6 +230,14 @@ der Cache ohnehin neu aufgebaut wird. `"next-turn"`: am Ende des folgenden Zugs,
 gelesen wird. Auf einer Engine, deren Cache nur der letzten Anfrage folgt (llama.cpp mit einem Slot),
 liest die Anfrage danach den neuesten Zug dann einmal neu ein. Bis dahin steht der Zug vollständig im
 Kontext und zählt in `/protokoll status` als „ohne Protokoll“.
+
+### Prüflauf seltener (`consolidateEvery`)
+
+Der Prüflauf über Vorgaben und offene Punkte denkt (`consolidateReasoning`), und seine Listen wachsen mit
+der Sitzung; in langen Sitzungen kann er den größten Teil eines Compactings ausmachen. Wie viel, zeigt
+`/protokoll stats` in der Spalte „review“. Mit `"consolidateEvery": n` läuft er nur bei jedem n-ten
+Compacting dieser Erweiterung; dazwischen kommen neue Vorgaben und offene Punkte ungeprüft dazu, der nächste
+Prüflauf sieht sie alle.
 
 ### Gegenstände (`topicFocus`, experimentell)
 

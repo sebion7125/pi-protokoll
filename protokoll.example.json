@@ -12,6 +12,7 @@
   "auxiliaryModel": "",
   "compaction": "protocol",
   "consolidate": true,
+  "consolidateEvery": 1,
   "stateOfWork": true,
   "topicFocus": false,
   "topicAutoload": false,

@@ -48,6 +48,8 @@ export interface ProtocolConfig {
 	compaction: "protocol" | "default";
 	/** Let the model tidy rules and open items once per compaction (the turn log is never rewritten). */
 	consolidate: boolean;
+	/** Review rules and open items only on every n-th compaction (1 = every compaction). */
+	consolidateEvery: number;
 	/**
 	 * Keep the state of work: a text the model rewrites at every compaction to cover the turns that leave
 	 * the detail tier. false: no such text and no fold requests; the index gets the status budget the text
@@ -143,6 +145,7 @@ export const DEFAULT_CONFIG: ProtocolConfig = {
 	auxiliaryModel: "",
 	compaction: "protocol",
 	consolidate: true,
+	consolidateEvery: 1,
 	stateOfWork: true,
 	topicFocus: false,
 	topicAutoload: false,
@@ -179,6 +182,7 @@ const MINIMUM: Partial<Record<keyof ProtocolConfig, number>> = {
 	followUpMaxTokens: 128,
 	backfillTranscriptTokens: 2000,
 	backfillMaxTokens: 512,
+	consolidateEvery: 1,
 };
 
 export const CONFIG_FILE_NAME = "protokoll.json";
@@ -948,6 +952,9 @@ export interface CompactStepData {
 	/** wall time of the step in ms, 0 when it never ran */
 	ms: number;
 	note?: string;
+	/** characters the model sent in this step: answer text and thinking apart (absent in older entries) */
+	textChars?: number;
+	thinkingChars?: number;
 }
 
 /** What the compaction pass did – the numbers, shared by the entry and the export. */
@@ -1808,7 +1815,7 @@ export function decodeRanges(text: string | undefined): Set<number> {
 	return out;
 }
 
-function isOwnCompaction(e: PlainEntry): boolean {
+export function isOwnCompaction(e: PlainEntry): boolean {
 	const d = e.details as Record<string, unknown> | undefined;
 	return e.type === "compaction" && !!d && d.protokoll === true;
 }
@@ -3224,6 +3231,46 @@ export interface CompactionStatsRow {
 	detailTurns?: number;
 	keptTurns?: number;
 	missingTurns?: number;
+	/** where the time went (from the steps of the pass entry; absent for compactions without one) */
+	phases?: PhaseTimes;
+}
+
+/** Wall time and model output of a pass, split by what it did. */
+export interface PhaseTimes {
+	/** writing the state of work (all parts, with shortening) */
+	stateMs: number;
+	/** reviewing rules and open items */
+	reviewMs: number;
+	/** everything else: protocols written for the compaction, index and tags */
+	otherMs: number;
+	/** characters the model sent while writing the state / reviewing: text and thinking apart */
+	stateText?: number;
+	stateThinking?: number;
+	reviewText?: number;
+	reviewThinking?: number;
+}
+
+/** Sorts the steps of a pass by their label into state of work, review and the rest. */
+export function phaseTimes(steps: CompactStepData[] | undefined): PhaseTimes | undefined {
+	if (!Array.isArray(steps) || !steps.length) return undefined;
+	const p: PhaseTimes = { stateMs: 0, reviewMs: 0, otherMs: 0 };
+	const add = (key: "stateText" | "stateThinking" | "reviewText" | "reviewThinking", v: number | undefined) => {
+		if (typeof v === "number" && v > 0) p[key] = (p[key] ?? 0) + v;
+	};
+	for (const st of steps) {
+		const ms = typeof st?.ms === "number" ? st.ms : 0;
+		const label = String(st?.label ?? "");
+		if (label.startsWith("update state of work")) {
+			p.stateMs += ms;
+			add("stateText", st.textChars);
+			add("stateThinking", st.thinkingChars);
+		} else if (label.startsWith("review rules")) {
+			p.reviewMs += ms;
+			add("reviewText", st.textChars);
+			add("reviewThinking", st.thinkingChars);
+		} else p.otherMs += ms;
+	}
+	return p;
 }
 
 export interface StatsNumbers {
@@ -3289,6 +3336,8 @@ export function sessionStats(branch: PlainEntry[]): SessionStats {
 			const v = pass?.[key];
 			if (typeof v === "number") row[key] = v;
 		}
+		const phases = phaseTimes(pass?.steps);
+		if (phases) row.phases = phases;
 		rows.push(row);
 		pass = undefined;
 	}
@@ -3433,6 +3482,7 @@ export const STATS_LEGEND: string[] = [
 	"summary = only the text written by the compaction (estimate)",
 	"kept = turns still in the context word for word (estimate)",
 	"took = wall time of the pass in milliseconds, from the trigger to the summary being in place",
+	"state / review / other = the part of took spent writing the state of work (with shortening) / reviewing rules and open items / on everything else (protocols written for the compaction, index and tags)",
 	"turns = condensed / written as detail blocks / kept word for word",
 	"missing = turns that left the context without a protocol",
 	"– = not stored: this compaction came from an older version, nothing is guessed",
@@ -3441,8 +3491,8 @@ export const STATS_LEGEND: string[] = [
 /** The per-compaction table as Markdown rows. */
 export function statsTable(stats: SessionStats): string[] {
 	const out = [
-		"| # | when | by | before | after total | system | summary | kept | took | turns | missing |",
-		"|---|---|---|---|---|---|---|---|---|---|---|",
+		"| # | when | by | before | after total | system | summary | kept | took | state | review | other | turns | missing |",
+		"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
 	];
 	for (const r of stats.rows) {
 		const a = r.after;
@@ -3452,11 +3502,13 @@ export function statsTable(stats: SessionStats): string[] {
 		out.push(
 			`| ${r.number} | ${statsTime(r.timestamp)} | ${r.by} | ${dash(r.tokensBefore)} | ${dash(a?.totalAfter)} | ` +
 				`${dash(a?.systemPrompt)} | ${dash(a?.summary)} | ${dash(a?.keptVerbatim)} | ` +
-				`${typeof r.durationMs === "number" ? compactDuration(r.durationMs) : "–"} | ${turns} | ` +
+				`${typeof r.durationMs === "number" ? compactDuration(r.durationMs) : "–"} | ` +
+				`${r.phases ? compactDuration(r.phases.stateMs) : "–"} | ${r.phases ? compactDuration(r.phases.reviewMs) : "–"} | ` +
+				`${r.phases ? compactDuration(r.phases.otherMs) : "–"} | ${turns} | ` +
 				`${typeof r.missingTurns === "number" ? String(r.missingTurns) : "–"} |`,
 		);
 	}
-	if (!stats.rows.length) out.push("| – | no compaction yet | | | | | | | | | |");
+	if (!stats.rows.length) out.push("| – | no compaction yet | | | | | | | | | | | | |");
 	return out;
 }
 
@@ -3495,11 +3547,42 @@ export function statsTotalsLines(stats: SessionStats): string[] {
 		pair("after total", t.medians.afterTotal, t.maxima.afterTotal),
 		pair("summary", t.medians.summary, t.maxima.summary),
 		time("took", t.medians.durationMs, t.maxima.durationMs),
+		...phaseLines(stats.rows),
 		...usageLines(t.usage),
 		...lookupLines(t.lookups),
 		...hintLines(t.hints),
 		...lenientLines(t.lenient),
 	];
+}
+
+/** Medians of the phases, and of the model output where the pass entries recorded it. */
+export function phaseLines(rows: CompactionStatsRow[]): string[] {
+	const with_ = rows.map((r) => r.phases).filter((p): p is PhaseTimes => !!p);
+	if (!with_.length) return [];
+	const med = (pick: (p: PhaseTimes) => number | undefined) =>
+		medianOf(with_.map(pick).filter((v): v is number => typeof v === "number"));
+	const t = (v: number | undefined) => (typeof v === "number" ? compactDuration(v) : "–");
+	const out = [
+		`took by phase (median of ${with_.length}): state of work ${t(med((p) => p.stateMs))}, review ${t(med((p) => p.reviewMs))}, other ${t(med((p) => p.otherMs))}`,
+	];
+	const chars = (label: string, text?: number, thinking?: number) =>
+		text === undefined && thinking === undefined
+			? undefined
+			: `${label} ${dash(text === undefined ? undefined : Math.round(text / 4))} answer + ${dash(thinking === undefined ? undefined : Math.round(thinking / 4))} thinking tokens`;
+	const parts = [
+		chars(
+			"state of work",
+			med((p) => p.stateText),
+			med((p) => p.stateThinking),
+		),
+		chars(
+			"review",
+			med((p) => p.reviewText),
+			med((p) => p.reviewThinking),
+		),
+	].filter(Boolean);
+	if (parts.length) out.push(`model output per pass (median, estimate): ${parts.join("; ")}`);
+	return out;
 }
 
 export function usageLines(u: UsageStats): string[] {

@@ -78,6 +78,7 @@ import {
 	indexLine,
 	interruptedRequest,
 	isNoneItem,
+	isOwnCompaction,
 	isUnsupportedModelCall,
 	LONG_CHAT_NOTE,
 	laterOnSameSubject,
@@ -224,6 +225,9 @@ interface Step {
 	/** Characters received so far (thinking and text). */
 	chars: number;
 	thinking: boolean;
+	/** all characters of every model call of this step, text and thinking apart (kept in the pass entry) */
+	textTotal?: number;
+	thinkingTotal?: number;
 	/** the end of what the model sent so far, for progress bars that show it (see Progress tailChars) */
 	tail?: string;
 }
@@ -302,6 +306,10 @@ export class Progress {
 				changed = true;
 			}
 		}
+		if (delta) {
+			if (thinking) step.thinkingTotal = (step.thinkingTotal ?? 0) + delta.length;
+			else step.textTotal = (step.textTotal ?? 0) + delta.length;
+		}
 		step.chars = chars;
 		step.thinking = thinking;
 		if (changed) this.render();
@@ -334,6 +342,8 @@ export class Progress {
 			state: s.state === "wait" ? "skipped" : s.state === "run" ? "fail" : s.state,
 			ms: Math.max(0, (s.ended ?? s.started ?? this.began) - (s.started ?? this.began)),
 			...(s.note ? { note: s.note } : s.state === "run" ? { note: "interrupted" } : {}),
+			...(s.textTotal ? { textChars: s.textTotal } : {}),
+			...(s.thinkingTotal ? { thinkingChars: s.thinkingTotal } : {}),
 		}));
 	}
 
@@ -1529,7 +1539,11 @@ export default function protokoll(pi: ExtensionAPI) {
 		const justFolded = new Set<number>();
 
 		const foldModel = protocolModel(ctx, settings.auxiliaryModel).model;
-		const willConsolidate = useModel && settings.consolidate && !!foldModel;
+		// consolidateEvery n: the review runs on every n-th compaction of this extension only; in
+		// between, new rules and open items are added unreviewed and the next review sees them all
+		const ownBefore = branch.filter((e) => e.type === "compaction" && isOwnCompaction(e)).length;
+		const reviewDue = settings.consolidateEvery <= 1 || (ownBefore + 1) % settings.consolidateEvery === 0;
+		const willConsolidate = useModel && settings.consolidate && reviewDue && !!foldModel;
 		if (settings.stateOfWork && useModel && foldModel && (plan.toFold.length || plan.foreign.length)) {
 			const chunks = foldInputs(plan, branch, settings, extra);
 			const steps = chunks.map((c, i) =>
