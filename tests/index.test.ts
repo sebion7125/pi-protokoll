@@ -476,6 +476,35 @@ describe("protokoll extension", () => {
 		expect(tok(c.summary)).toBeLessThanOrEqual(400 + 200 + 1500);
 	});
 
+	it("fold target: one shortening pass at most, the measured overshoot tightens the next target", async () => {
+		const long = Array.from({ length: 3000 }, (_, i) => `word${i}`).join(" ");
+		h = harness([long, "SHORT STATE A", "STATE B"], tiered);
+		await h.fire("session_start", { reason: "startup" });
+		for (let i = 1; i <= 30; i++)
+			await h.turn(`question ${i}`, `answer ${i}\n<protocol>\nresult: r${i}\n</protocol>`);
+		const first = (await compact(h)).compaction;
+		const words = (n: number) =>
+			Number(/Write at most (\d+) words/.exec(String(h.requests[n].context.messages[0].content))?.[1]);
+		// fold, then exactly one shortening pass
+		expect(String(h.requests[1].context.messages[0].content)).toContain("must be shortened");
+		expect(first.details.status.narrative).toBe("SHORT STATE A");
+		expect(first.details.status.overshoot).toBeGreaterThan(1.5);
+		h.branch.push({
+			id: "cmpO",
+			type: "compaction",
+			summary: first.summary,
+			firstKeptEntryId: first.firstKeptEntryId,
+			details: first.details,
+		});
+		for (let i = 31; i <= 45; i++)
+			await h.turn(`question ${i}`, `answer ${i}\n<protocol>\nresult: r${i}\n</protocol>`);
+		await compact(h);
+		const firstWords = words(0);
+		const secondWords = words(2);
+		expect(secondWords).toBeLessThan(firstWords);
+		expect(h.requests).toHaveLength(3);
+	});
+
 	it("reuses the stored state and folds only new turns next time", async () => {
 		h = harness(["STATE A", "STATE B"], tiered);
 		await h.fire("session_start", { reason: "startup" });
@@ -1224,7 +1253,7 @@ describe("protokoll extension", () => {
 		await h.commands.get("protokoll").handler(`stats --file ${file}`, h.ctx);
 		const md = readFileSync(file, "utf8");
 		expect(md).toContain(
-			"| # | when | by | before | after total | system | summary | kept | took | turns | missing |",
+			"| # | when | by | before | after total | system | summary | kept | took | state | review | other | turns | missing |",
 		);
 		expect(md).toContain("summary = only the text written by the compaction");
 		expect(h.notes.at(-1)).toContain(`stats written: ${file}`);

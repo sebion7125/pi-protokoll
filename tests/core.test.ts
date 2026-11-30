@@ -1601,7 +1601,7 @@ describe("stats: numbers per compaction", () => {
 		const table = statsTable(sessionStats(mixedBranch()));
 		expect(table).toHaveLength(5);
 		expect(table[2]).toContain("| 1 |");
-		expect(table[3]).toContain("| 2 | – | Pi | 120,000 | – | – | – | – | – | – / – / – | – |");
+		expect(table[3]).toContain("| 2 | – | Pi | 120,000 | – | – | – | – | – | – | – | – | – / – / – | – |");
 		expect(table[4]).toContain("| 3 |");
 		expect(table[4]).toContain("| 150,000 | 67,000 | 4,000 | 35,000 | 28,000 |");
 	});

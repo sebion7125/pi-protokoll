@@ -63,6 +63,7 @@ import {
 	type FoldState,
 	foldInputs,
 	foldPrompt,
+	foldTargetTokens,
 	followUpRequest,
 	hasProtocolKeys,
 	hasSystemMessage,
@@ -77,6 +78,7 @@ import {
 	lookupTable,
 	matchKeyLine,
 	narrativeBudget,
+	nextOvershoot,
 	PIN_ENTRY,
 	type PinEntryData,
 	type PlainEntry,
@@ -150,6 +152,7 @@ import {
 	touchedFiles,
 	turnHasWork,
 	turnUserText,
+	WORDS_PER_TOKEN,
 } from "./core.ts";
 import {
 	ABSTAIN_ANSWER,
@@ -187,8 +190,6 @@ const SEARCH_TOOL = "protocol_search";
 const READ_TOOL = "protocol_read";
 /** Fixed text of the summary around the tiers (header, section titles). */
 const SUMMARY_OVERHEAD = 400;
-/** Share of the narrative budget that the model is told to aim for. */
-const NARRATIVE_TARGET = 0.9;
 const STATUS_KEY = "protokoll";
 /** Widget with the result of the last compaction; Pi redraws the chat after a compaction, which removes notifications. */
 const RESULT_KEY = "protokoll-result";
@@ -206,6 +207,9 @@ interface Step {
 	/** Characters received so far (thinking and text). */
 	chars: number;
 	thinking: boolean;
+	/** all characters of every model call of this step, text and thinking apart (kept in the pass entry) */
+	textTotal?: number;
+	thinkingTotal?: number;
 	/** the end of what the model sent so far, for progress bars that show it (see Progress tailChars) */
 	tail?: string;
 }
@@ -284,6 +288,10 @@ export class Progress {
 				changed = true;
 			}
 		}
+		if (delta) {
+			if (thinking) step.thinkingTotal = (step.thinkingTotal ?? 0) + delta.length;
+			else step.textTotal = (step.textTotal ?? 0) + delta.length;
+		}
 		step.chars = chars;
 		step.thinking = thinking;
 		if (changed) this.render();
@@ -316,6 +324,8 @@ export class Progress {
 			state: s.state === "wait" ? "skipped" : s.state === "run" ? "fail" : s.state,
 			ms: Math.max(0, (s.ended ?? s.started ?? this.began) - (s.started ?? this.began)),
 			...(s.note ? { note: s.note } : s.state === "run" ? { note: "interrupted" } : {}),
+			...(s.textTotal ? { textChars: s.textTotal } : {}),
+			...(s.thinkingTotal ? { thinkingChars: s.thinkingTotal } : {}),
 		}));
 	}
 
@@ -1394,9 +1404,12 @@ export default function protokoll(pi: ExtensionAPI) {
 		const index = buildIndex(plan.older, protocols, indexBudget(settings, { rules, open, files }));
 		// the narrative gets what index and lists leave of the status budget (at least a fifth)
 		const narrativeTokens = narrativeBudget(settings, { index, rules, open, files });
-		// the model is asked for a state 10 % below the hard limit: it rarely hits a length target
-		// exactly, and the limit itself stays what the settings say
-		const words = Math.max(60, Math.floor(narrativeTokens * NARRATIVE_TARGET * 0.7));
+		// the length target follows what this model actually writes: before any measurement it is
+		// generous (INITIAL_OVERSHOOT), then each fold measures how far the answer overshot and the
+		// next target is set so the answer lands under the limit without a shortening pass
+		let overshoot = plan.previous?.overshoot;
+		const targetTokens = () => foldTargetTokens(narrativeTokens, overshoot);
+		const wordsFor = (tokens: number) => Math.max(60, Math.floor(tokens * WORDS_PER_TOKEN));
 		let newlyFolded = 0;
 
 		const foldModel = protocolModel(ctx, settings.auxiliaryModel).model;
@@ -1416,6 +1429,8 @@ export default function protokoll(pi: ExtensionAPI) {
 				const step = steps[i];
 				if (bar && step) bar.start(step);
 				const prog = bar && step ? { bar, step } : undefined;
+				const target = targetTokens();
+				const words = wordsFor(target);
 				let next = await ask(
 					ctx,
 					foldPrompt(narrative, chunk.text, words),
@@ -1428,17 +1443,19 @@ export default function protokoll(pi: ExtensionAPI) {
 					bar?.skipRest();
 					break; // the rest stays pending and is tried again next time
 				}
-				for (let attempt = 0; attempt < 2 && tok(next) > narrativeTokens && !signal?.aborted; attempt++) {
-					if (bar && step && attempt === 0) step.label += " · shorten";
+				overshoot = nextOvershoot(overshoot, tok(next), target);
+				// at most one shortening pass: a second one costs as much again and rarely saves the
+				// middle cut below
+				if (tok(next) > narrativeTokens && !signal?.aborted) {
+					if (bar && step) step.label += " · shorten";
 					const shorter = await ask(
 						ctx,
-						shortenPrompt(next, words),
+						shortenPrompt(next, wordsFor(targetTokens())),
 						Math.min(8192, narrativeTokens * 2),
 						signal,
 						prog,
 					);
-					if (!shorter || tok(shorter) >= tok(next)) break;
-					next = shorter;
+					if (shorter && tok(shorter) < tok(next)) next = shorter;
 				}
 				if (tok(next) > narrativeTokens) {
 					// cut the middle, not the end: the newest topics and known problems stand last
@@ -1528,6 +1545,7 @@ export default function protokoll(pi: ExtensionAPI) {
 				foreignConsumed: [...foreignConsumed],
 				rules,
 				rulesThrough: Math.max(rulesThrough, lastFinished),
+				...(overshoot === undefined ? {} : { overshoot: Math.round(overshoot * 1000) / 1000 }),
 			},
 			plan,
 			newlyFolded,
